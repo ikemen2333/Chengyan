@@ -1,0 +1,244 @@
+name: E2E Release Verify (Install + Model Setup + Live Q&A)
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to download and test end-to-end'
+        required: true
+        default: 'v0.5.0'
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/e2e-release-verify.yml'
+      - 'scripts/e2e_verify_release.py'
+
+jobs:
+  e2e-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.release_tag || 'v0.5.0' }}
+      E2E_HOME: /tmp/e2e-mac-home
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -e .
+      - name: Check disk space and download published macOS DMG
+        run: |
+          df -h
+          mkdir -p /tmp/e2e-dl /tmp/e2e-dmg /tmp/e2e-apps "$E2E_HOME"
+          curl -fL "https://github.com/ikemen2333/Chengyan/releases/download/${TAG}/SHA256SUMS.txt" -o /tmp/e2e-dl/SHA256SUMS.txt
+          curl -fL "https://github.com/ikemen2333/Chengyan/releases/download/${TAG}/Chengyan-${TAG}-macos-arm64.dmg" -o "/tmp/e2e-dl/Chengyan-${TAG}-macos-arm64.dmg"
+          (cd /tmp/e2e-dl && grep "macos-arm64.dmg" SHA256SUMS.txt | shasum -a 256 -c -)
+          hdiutil attach "/tmp/e2e-dl/Chengyan-${TAG}-macos-arm64.dmg" -nobrowse -mountpoint /tmp/e2e-dmg
+          cp -R /tmp/e2e-dmg/Chengyan.app /tmp/e2e-apps/Chengyan.app
+          hdiutil detach /tmp/e2e-dmg
+          xattr -cr /tmp/e2e-apps/Chengyan.app
+      - name: Run frozen one-click model setup (--download-models qwen3.5:4b)
+        run: |
+          set +e
+          LINETUTOR_HOME="$E2E_HOME" /tmp/e2e-apps/Chengyan.app/Contents/MacOS/Chengyan --download-models --model qwen3.5:4b
+          RC=$?
+          set -e
+          echo "download-models exit=$RC"
+          [ -f "$E2E_HOME/data/download-progress.json" ] && cat "$E2E_HOME/data/download-progress.json"
+          if [ "$RC" -ne 0 ]; then
+            for lf in model-worker.log startup.log ollama.stderr.log ollama.stdout.log; do
+              if [ -f "$E2E_HOME/data/$lf" ]; then
+                echo "=== $lf ==="
+                tail -n 60 "$E2E_HOME/data/$lf"
+              fi
+            done
+            echo "::error title=macos download-models failed::exit=$RC"
+            exit "$RC"
+          fi
+      - name: Run 3 simulated Q&A tests against downloaded Ollama + Qwen3.5-4B
+        run: |
+          LINETUTOR_HOME="$E2E_HOME" python scripts/e2e_verify_release.py --platform macos --output /tmp/mac-e2e-report.json
+      - name: Launch frozen macOS GUI in chat & compact single-line modes + screenshot
+        run: |
+          mkdir -p "$E2E_HOME/data"
+          python -c "import os,json; p='$E2E_HOME/data/settings.json'; d=json.loads(open(p,encoding='utf-8').read()) if os.path.isfile(p) else {}; d['view_mode']='chat'; d['model']='qwen3.5:4b'; open(p,'w',encoding='utf-8').write(json.dumps(d,ensure_ascii=False,indent=2))"
+          env -u QT_QPA_PLATFORM LINETUTOR_HOME="$E2E_HOME" /tmp/e2e-apps/Chengyan.app/Contents/MacOS/Chengyan >/tmp/mac-chat.log 2>&1 &
+          PID1=$!
+          sleep 8
+          kill -0 "$PID1"
+          if [ -f "$E2E_HOME/data/startup.log" ]; then cat "$E2E_HOME/data/startup.log"; exit 1; fi
+          screencapture -x /tmp/macos-e2e-chat.png || true
+          kill "$PID1" || true
+          sleep 2
+
+          env -u QT_QPA_PLATFORM LINETUTOR_HOME="$E2E_HOME" /tmp/e2e-apps/Chengyan.app/Contents/MacOS/Chengyan --compact >/tmp/mac-compact.log 2>&1 &
+          PID2=$!
+          sleep 6
+          kill -0 "$PID2"
+          if [ -f "$E2E_HOME/data/startup.log" ]; then cat "$E2E_HOME/data/startup.log"; exit 1; fi
+          screencapture -x /tmp/macos-e2e-compact.png || true
+          kill "$PID2" || true
+          sleep 1
+          echo "::notice title=macos GUI Chat & Compact::Both frozen GUI modes launched cleanly with 0 startup.log errors"
+      - name: Verify clean service shutdown
+        run: |
+          LINETUTOR_HOME="$E2E_HOME" python -c "from linetutor.service import stop_service, available; stop_service(); assert available() is None, 'Ollama still running!'"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-e2e-evidence
+          path: |
+            /tmp/mac-e2e-report.json
+            /tmp/macos-e2e-chat.png
+            /tmp/macos-e2e-compact.png
+            /tmp/mac-chat.log
+            /tmp/mac-compact.log
+            /tmp/e2e-mac-home/data/download-progress.json
+            /tmp/e2e-mac-home/data/ollama.stderr.log
+
+  e2e-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.release_tag || 'v0.5.0' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -e .
+      - name: Select largest free drive, download setup-x64.exe & install silently
+        shell: pwsh
+        run: |
+          $drives = Get-PSDrive -PSProvider FileSystem | Where-Object { $_.Name -in @('C','D') } | Select-Object Name, @{N='FreeGB';E={[math]::Round($_.Free/1GB,2)}}
+          $drives | Format-Table -AutoSize
+          $best = ($drives | Sort-Object FreeGB -Descending | Select-Object -First 1).Name
+          $e2eHome = "${best}:\chengyan-e2e-win"
+          New-Item -ItemType Directory -Path $e2eHome -Force | Out-Null
+          "LINETUTOR_HOME=$e2eHome" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Output "Selected LINETUTOR_HOME=$e2eHome"
+
+          $dl = Join-Path $env:RUNNER_TEMP "e2e-win-dl"
+          New-Item -ItemType Directory -Path $dl -Force | Out-Null
+          $sums = Join-Path $dl "SHA256SUMS.txt"
+          $setup = Join-Path $dl "Chengyan-${env:TAG}-setup-x64.exe"
+          Invoke-WebRequest -Uri "https://github.com/ikemen2333/Chengyan/releases/download/${env:TAG}/SHA256SUMS.txt" -OutFile $sums -UseBasicParsing
+          Invoke-WebRequest -Uri "https://github.com/ikemen2333/Chengyan/releases/download/${env:TAG}/Chengyan-${env:TAG}-setup-x64.exe" -OutFile $setup -UseBasicParsing
+          $actual = (Get-FileHash -Path $setup -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expected = ((Get-Content $sums | Where-Object { $_ -match 'setup-x64\.exe' }) -split '\s+')[0].ToLowerInvariant()
+          if ($actual -ne $expected) { throw "SHA256 mismatch: $actual != $expected" }
+
+          $inst = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT /NORESTART" -Wait -PassThru
+          if ($inst.ExitCode -ne 0) { throw "Installer exited with $($inst.ExitCode)" }
+          $installedExe = Join-Path $env:LOCALAPPDATA "Programs\Chengyan\Chengyan.exe"
+          $flag = Join-Path $env:LOCALAPPDATA "Programs\Chengyan\installed.flag"
+          if (-not (Test-Path $installedExe) -or -not (Test-Path $flag)) {
+            throw "Installed Chengyan.exe or installed.flag missing!"
+          }
+          Write-Output "::notice title=windows installer OK::Silent install succeeded at $installedExe"
+      - name: Run frozen one-click model setup (--download-models qwen3.5:4b)
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA "Programs\Chengyan\Chengyan.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "--download-models --model qwen3.5:4b" -Wait -PassThru -NoNewWindow
+          $prog = Join-Path $env:LINETUTOR_HOME "data\download-progress.json"
+          if (Test-Path $prog) { Get-Content $prog -Encoding UTF8 }
+          if ($p.ExitCode -ne 0) {
+            foreach ($lf in @("model-worker.log", "startup.log", "ollama.stderr.log", "ollama.stdout.log")) {
+              $lp = Join-Path $env:LINETUTOR_HOME "data\$lf"
+              if (Test-Path $lp) { Write-Output "=== $lf ==="; Get-Content $lp -Tail 60 }
+            }
+            Write-Output "::error title=windows download-models failed::exit=$($p.ExitCode)"
+            exit $p.ExitCode
+          }
+      - name: Run 3 simulated Q&A tests against downloaded Ollama + Qwen3.5-4B
+        shell: pwsh
+        run: |
+          python scripts/e2e_verify_release.py --platform windows --output (Join-Path $env:RUNNER_TEMP "win-e2e-report.json")
+      - name: Launch installed frozen Windows GUI in chat & compact single-line modes + screenshot
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA "Programs\Chengyan\Chengyan.exe"
+          $settingsPath = Join-Path $env:LINETUTOR_HOME "data\settings.json"
+          python -c "import os,json; p=r'$settingsPath'; d=json.loads(open(p,encoding='utf-8').read()) if os.path.isfile(p) else {}; d['view_mode']='chat'; d['model']='qwen3.5:4b'; open(p,'w',encoding='utf-8').write(json.dumps(d,ensure_ascii=False,indent=2))"
+
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type -TypeDefinition '
+          using System;
+          using System.Collections.Generic;
+          using System.Runtime.InteropServices;
+          using System.Text;
+          public static class E2EWin {
+            public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+            public static IntPtr FindVisible(uint targetPid, out int w, out int h) {
+              IntPtr best = IntPtr.Zero; int bestArea = 0; w = 0; h = 0;
+              EnumWindows((hwnd, lp) => {
+                uint pid; GetWindowThreadProcessId(hwnd, out pid);
+                if (pid == targetPid && IsWindowVisible(hwnd)) {
+                  RECT r; GetWindowRect(hwnd, out r);
+                  int rw = r.Right - r.Left, rh = r.Bottom - r.Top;
+                  if (rw > 200 && rh >= 30 && (rw * rh) > bestArea) {
+                    bestArea = rw * rh; best = hwnd; w = rw; h = rh;
+                  }
+                }
+                return true;
+              }, IntPtr.Zero);
+              return best;
+            }
+          }
+          '
+          function Test-Mode($argList, $shotName) {
+            Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+            $proc = if ($argList) { Start-Process -FilePath $exe -ArgumentList $argList -PassThru } else { Start-Process -FilePath $exe -PassThru }
+            try {
+              Start-Sleep -Seconds 7
+              $live = Get-Process -Id $proc.Id -ErrorAction Stop
+              if ($live.HasExited) { throw "Chengyan.exe exited prematurely" }
+              $sLog = Join-Path $env:LINETUTOR_HOME "data\startup.log"
+              if (Test-Path $sLog) { Get-Content $sLog; throw "startup.log exists!" }
+              $w = 0; $h = 0
+              $hwnd = [E2EWin]::FindVisible([uint32]$proc.Id, [ref]$w, [ref]$h)
+              if ($hwnd -eq [IntPtr]::Zero) { throw "No visible window found for mode '$argList'" }
+              $bmp = New-Object System.Drawing.Bitmap $w, $h
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $hdc = $g.GetHdc()
+              [E2EWin]::PrintWindow($hwnd, $hdc, 2) | Out-Null
+              $g.ReleaseHdc($hdc); $g.Dispose()
+              $outShot = Join-Path $env:RUNNER_TEMP $shotName
+              $bmp.Save($outShot, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+              Write-Output "Verified GUI ($shotName): HWND=$hwnd size=${w}x${h} bytes=$((Get-Item $outShot).Length)"
+            } finally {
+              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Milliseconds 800
+            }
+          }
+          Test-Mode "" "windows-e2e-chat.png"
+          Test-Mode "--compact" "windows-e2e-compact.png"
+          Write-Output "::notice title=windows GUI Chat & Compact::Both installed frozen GUI modes launched cleanly with visible HWNDs and 0 startup.log errors"
+      - name: Verify clean service shutdown
+        shell: pwsh
+        run: |
+          python -c "from linetutor.service import stop_service, available; stop_service(); assert available() is None, 'Ollama still running!'"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-e2e-evidence
+          path: |
+            ${{ runner.temp }}/win-e2e-report.json
+            ${{ runner.temp }}/windows-e2e-chat.png
+            ${{ runner.temp }}/windows-e2e-compact.png
+            ${{ env.LINETUTOR_HOME }}/data/download-progress.json
+            ${{ env.LINETUTOR_HOME }}/data/ollama.stderr.log
