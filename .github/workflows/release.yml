@@ -34,20 +34,128 @@ jobs:
             choco install innosetup -y
           }
       - run: python scripts/build_installer.py --output releases/out
-      - name: Smoke test packaged Windows release (clean profile)
+      - name: Audit Windows DLL dependencies (dumpbin + VC++ runtime check)
         shell: pwsh
         run: |
           $zip = (Get-Item "releases/out/Chengyan-v*-windows-x64.zip" | Select-Object -First 1).FullName
-          $tmp = Join-Path $env:RUNNER_TEMP "win-smoke"
+          $tmp = Join-Path $env:RUNNER_TEMP "win-verify"
+          if (Test-Path $tmp) { Remove-Item $tmp -Recurse -Force }
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          $appDir = Join-Path $tmp "Chengyan"
+          $internalDir = Join-Path $appDir "_internal"
+          $reportPath = Join-Path $env:RUNNER_TEMP "windows-verify-report.txt"
+          $lines = New-Object System.Collections.Generic.List[string]
+          $lines.Add("=== Bundled VC++ / OpenSSL / Runtime DLL Verification ===")
+          foreach ($dll in @("vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "libssl-3.dll", "libcrypto-3.dll")) {
+            $hit = Get-ChildItem -Path $internalDir -Recurse -Filter $dll -File | Select-Object -First 1
+            if (-not $hit) { throw "Missing required redistributable DLL inside _internal: $dll" }
+            $lines.Add("FOUND $dll -> $($hit.FullName.Substring($appDir.Length + 1)) ($($hit.Length) bytes)")
+          }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = $null
+          if (Test-Path $vswhere) {
+            $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath | Select-Object -First 1
+            if ($vsPath) {
+              $dumpbin = Get-ChildItem -Path (Join-Path $vsPath "VC\Tools\MSVC") -Recurse -Filter "dumpbin.exe" -File | Where-Object { $_.FullName -match 'Hostx64\\x64' } | Select-Object -First 1 -ExpandProperty FullName
+            }
+          }
+          if ($dumpbin) {
+            foreach ($target in @(
+              (Join-Path $appDir "Chengyan.exe"),
+              (Join-Path $internalDir "python312.dll"),
+              (Join-Path $internalDir "PySide6\Qt6Widgets.dll"),
+              (Join-Path $internalDir "onnxruntime\capi\onnxruntime.dll")
+            )) {
+              if (Test-Path $target) {
+                $lines.Add("")
+                $lines.Add("=== dumpbin /dependents: $([System.IO.Path]::GetFileName($target)) ===")
+                $out = & $dumpbin /dependents $target 2>&1
+                foreach ($ln in $out) { $lines.Add([string]$ln) }
+              }
+            }
+          } else {
+            $lines.Add("dumpbin.exe not found on runner; skipped PE header dump.")
+          }
+          $lines | Set-Content -Path $reportPath -Encoding UTF8
+          Get-Content $reportPath
+      - name: Verify real Windows GUI launch + capture screenshot
+        shell: pwsh
+        run: |
+          $appDir = Join-Path $env:RUNNER_TEMP "win-verify\Chengyan"
+          $exe = Join-Path $appDir "Chengyan.exe"
+          $prof = Join-Path $env:RUNNER_TEMP "win-clean-gui"
+          if (Test-Path $prof) { Remove-Item $prof -Recurse -Force }
+          $reportPath = Join-Path $env:RUNNER_TEMP "windows-verify-report.txt"
+          $shotPath = Join-Path $env:RUNNER_TEMP "windows-gui-launch.png"
+          Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+          $env:LINETUTOR_HOME = $prof
+          $proc = Start-Process -FilePath $exe -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $live = Get-Process -Id $proc.Id -ErrorAction Stop
+            if ($live.HasExited) { throw "Chengyan.exe exited prematurely with code $($live.ExitCode)" }
+            if ($live.MainWindowHandle -eq [IntPtr]::Zero) { throw "Chengyan.exe stayed alive but MainWindowHandle is 0 (window failed to show)" }
+            $startupLog = Join-Path $prof "data\startup.log"
+            if (Test-Path $startupLog) {
+              Get-Content $startupLog
+              throw "startup.log exists after clean GUI boot!"
+            }
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            try {
+              $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+              $bmp = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+              $g.Dispose()
+              $bmp.Save($shotPath, [System.Drawing.Imaging.ImageFormat]::Png)
+              $bmp.Dispose()
+            } catch {
+              Add-Content -Path $reportPath -Encoding UTF8 -Value "CopyFromScreen failed ($($_.Exception.Message)); falling back to PrintWindow on HWND $($live.MainWindowHandle)"
+              Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class WinCap { [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; } [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect); [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags); }'
+              $r = New-Object WinCap+RECT
+              [WinCap]::GetWindowRect($live.MainWindowHandle, [ref]$r) | Out-Null
+              $w = [Math]::Max(200, $r.Right - $r.Left); $h = [Math]::Max(200, $r.Bottom - $r.Top)
+              $bmp = New-Object System.Drawing.Bitmap $w, $h
+              $g = [System.Drawing.Graphics]::FromImage($bmp)
+              $hdc = $g.GetHdc()
+              [WinCap]::PrintWindow($live.MainWindowHandle, $hdc, 2) | Out-Null
+              $g.ReleaseHdc($hdc); $g.Dispose()
+              $bmp.Save($shotPath, [System.Drawing.Imaging.ImageFormat]::Png)
+              $bmp.Dispose()
+            }
+            $shotSize = (Get-Item $shotPath).Length
+            if ($shotSize -lt 5000) { throw "Captured GUI screenshot looks empty ($shotSize bytes)" }
+            Add-Content -Path $reportPath -Encoding UTF8 -Value @(
+              "",
+              "=== Real Windows GUI Launch Check ===",
+              "PID=$($live.Id) MainWindowHandle=$($live.MainWindowHandle) Title=$($live.MainWindowTitle)",
+              "Screenshot=$shotPath ($shotSize bytes)"
+            )
+            Write-Output "Real Windows GUI verified: PID=$($live.Id) Title=$($live.MainWindowTitle) Screenshot=$shotSize bytes"
+          } finally {
+            Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            Remove-Item Env:LINETUTOR_HOME -ErrorAction SilentlyContinue
+          }
+      - name: Smoke test packaged Windows release (clean profile --diagnose)
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP "win-verify\Chengyan\Chengyan.exe"
           $prof = Join-Path $env:RUNNER_TEMP "win-clean-profile"
           $diag = Join-Path $env:RUNNER_TEMP "win-diag.json"
-          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          if (Test-Path $prof) { Remove-Item $prof -Recurse -Force }
           $env:LINETUTOR_HOME = $prof
           $env:QT_QPA_PLATFORM = "offscreen"
-          & (Join-Path $tmp "Chengyan\Chengyan.exe") --diagnose $diag
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $proc = Start-Process -FilePath $exe -ArgumentList "--diagnose `"$diag`"" -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) { throw "Chengyan.exe --diagnose exited with $($proc.ExitCode)" }
           Get-Content $diag
           python -c "import json; d=json.loads(open(r'$diag', encoding='utf-8').read()); assert d['ok'] is True and d['frozen'] is True and d['single_line_rows'] == 3 and d['public_endpoint_blocked'] is True, d"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-verify-evidence
+          path: |
+            ${{ runner.temp }}/windows-gui-launch.png
+            ${{ runner.temp }}/windows-verify-report.txt
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
@@ -71,16 +179,111 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: python -m unittest discover -s tests -v
       - run: python scripts/build_macos.py --output releases/out
-      - name: Smoke test packaged macOS DMG (clean profile)
+      - name: Audit macOS dylib leaks (otool -L) & signature/Gatekeeper status
         run: |
           DMG=$(ls releases/out/Chengyan-v*-macos-*.dmg | head -n 1)
-          mkdir -p /tmp/chengyan-dmg /tmp/chengyan-app /tmp/chengyan-clean-profile
+          rm -rf /tmp/chengyan-dmg /tmp/chengyan-verify
+          mkdir -p /tmp/chengyan-dmg /tmp/chengyan-verify
           hdiutil attach "$DMG" -nobrowse -mountpoint /tmp/chengyan-dmg
-          cp -R /tmp/chengyan-dmg/Chengyan.app /tmp/chengyan-app/Chengyan.app
+          cp -R /tmp/chengyan-dmg/Chengyan.app /tmp/chengyan-verify/Chengyan.app
           hdiutil detach /tmp/chengyan-dmg
-          LINETUTOR_HOME=/tmp/chengyan-clean-profile QT_QPA_PLATFORM=offscreen /tmp/chengyan-app/Chengyan.app/Contents/MacOS/Chengyan --diagnose /tmp/mac-diag.json
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess, sys
+
+          app = Path('/tmp/chengyan-verify/Chengyan.app')
+          main_bin = app / 'Contents/MacOS/Chengyan'
+          report = ['=== macOS Mach-O Dependency Audit (otool -L) ===']
+          leaks = []
+          scanned = 0
+          candidates = [main_bin] + sorted(p for p in app.rglob('*') if p.is_file() and (p.suffix in ('.so', '.dylib') or p.parent.name == 'MacOS'))
+          seen = set()
+          for target in candidates:
+              if target in seen or not target.exists():
+                  continue
+              seen.add(target)
+              try:
+                  head = target.read_bytes()[:4]
+              except OSError:
+                  continue
+              if head not in (b'\xfe\xed\xfa\xcf', b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca'):
+                  continue
+              scanned += 1
+              out = subprocess.check_output(['otool', '-L', str(target)], text=True)
+              rel = target.relative_to(app)
+              if target == main_bin or 'PySide6' in str(rel) or 'onnxruntime' in str(rel) or 'fitz' in str(rel):
+                  report.append(f'\n--- {rel} ---\n{out.strip()}')
+              for line in out.splitlines()[1:]:
+                  dep = line.strip().split(' (')[0]
+                  if dep.startswith(('/opt/homebrew/', '/usr/local/', '/Users/runner/')):
+                      leaks.append(f'{rel} -> {dep}')
+          report.insert(1, f'Scanned Mach-O binaries: {scanned}, external leaks: {len(leaks)}')
+          if leaks:
+              report.append('\nLEAKS DETECTED:\n' + '\n'.join(leaks))
+          Path('/tmp/macos-verify-report.txt').write_text('\n'.join(report) + '\n', encoding='utf-8')
+          print('\n'.join(report[:40]))
+          if leaks:
+              print('FAILED: external Homebrew/runner dylib leaks detected:', leaks, file=sys.stderr)
+              sys.exit(1)
+          PY
+          {
+            echo ""
+            echo "=== codesign --verify ==="
+            codesign --verify --deep --strict --verbose=2 /tmp/chengyan-verify/Chengyan.app 2>&1 || true
+            echo ""
+            echo "=== spctl --assess (Gatekeeper status) ==="
+            spctl --assess --type execute --verbose=4 /tmp/chengyan-verify/Chengyan.app 2>&1 || true
+          } | tee -a /tmp/macos-verify-report.txt
+      - name: Verify real macOS GUI launch + WindowServer check + desktop screenshot
+        run: |
+          rm -rf /tmp/chengyan-clean-gui
+          mkdir -p /tmp/chengyan-clean-gui
+          env -u QT_QPA_PLATFORM LINETUTOR_HOME=/tmp/chengyan-clean-gui /tmp/chengyan-verify/Chengyan.app/Contents/MacOS/Chengyan >/tmp/mac-gui-stdout.log 2>&1 &
+          APP_PID=$!
+          sleep 8
+          if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "Chengyan exited prematurely!"
+            cat /tmp/mac-gui-stdout.log || true
+            [ -f /tmp/chengyan-clean-gui/data/startup.log ] && cat /tmp/chengyan-clean-gui/data/startup.log
+            exit 1
+          fi
+          if [ -f /tmp/chengyan-clean-gui/data/startup.log ]; then
+            echo "startup.log exists after clean GUI boot:"
+            cat /tmp/chengyan-clean-gui/data/startup.log
+            kill "$APP_PID" || true
+            exit 1
+          fi
+          echo "Real macOS GUI process alive: PID=$APP_PID" | tee -a /tmp/macos-verify-report.txt
+          swift -e '
+          import CoreGraphics, Foundation
+          if let list = CGWindowListCopyWindowInfo(.optionAll, kCGNullWindowID) as? [[String: Any]] {
+              for w in list {
+                  let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
+                  if owner.lowercased().contains("chengyan") {
+                      print("WINDOW:", owner, w[kCGWindowName as String] ?? "", w[kCGWindowBounds as String] ?? "", "onscreen:", w[kCGWindowIsOnscreen as String] ?? 0)
+                  }
+              }
+          }
+          ' | tee -a /tmp/macos-verify-report.txt || true
+          screencapture -x /tmp/macos-gui-launch.png 2>&1 | tee -a /tmp/macos-verify-report.txt || true
+          if [ -f /tmp/macos-gui-launch.png ]; then
+            ls -lh /tmp/macos-gui-launch.png | tee -a /tmp/macos-verify-report.txt
+          fi
+          kill "$APP_PID" || true
+      - name: Smoke test packaged macOS DMG (clean profile --diagnose)
+        run: |
+          rm -rf /tmp/chengyan-clean-profile
+          mkdir -p /tmp/chengyan-clean-profile
+          LINETUTOR_HOME=/tmp/chengyan-clean-profile QT_QPA_PLATFORM=offscreen /tmp/chengyan-verify/Chengyan.app/Contents/MacOS/Chengyan --diagnose /tmp/mac-diag.json
           cat /tmp/mac-diag.json
           python -c "import json; d=json.load(open('/tmp/mac-diag.json', encoding='utf-8')); assert d['ok'] is True and d['frozen'] is True and d['single_line_rows'] == 3 and d['public_endpoint_blocked'] is True, d"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-verify-evidence
+          path: |
+            /tmp/macos-gui-launch.png
+            /tmp/macos-verify-report.txt
       - uses: actions/upload-artifact@v4
         with:
           name: macos-release
@@ -93,6 +296,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: '*-release'
           path: artifacts
           merge-multiple: true
       - name: Compute combined SHA256SUMS.txt
