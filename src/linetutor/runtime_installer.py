@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import ssl
 import sys
 import tarfile
 import urllib.error
@@ -17,6 +18,14 @@ MAC_URLS = (
     f'https://github.com/ollama/ollama/releases/download/{VERSION}/ollama-darwin.tgz',
     'https://github.com/ollama/ollama/releases/latest/download/ollama-darwin.tgz',
 )
+
+
+def _ssl_context():
+    try:
+        import certifi
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
 
 
 def _write_progress(value):
@@ -35,9 +44,11 @@ def _ensure_runtime_macos():
     cache.mkdir(parents=True, exist_ok=True)
     archive = cache / 'ollama-darwin.tgz'
     last_err = None
+    ctx = _ssl_context()
     for url in MAC_URLS:
         try:
-            response = urllib.request.urlopen(urllib.request.Request(url), timeout=60)
+            req = urllib.request.Request(url, headers={'User-Agent': 'Chengyan/0.5.0'})
+            response = urllib.request.urlopen(req, timeout=60, context=ctx)
             total = int(response.headers.get('Content-Length', 0))
             completed = 0
             with response, archive.open('wb') as output:
@@ -65,8 +76,8 @@ def _ensure_runtime_macos():
             if not dest.is_relative_to(target.resolve()):
                 raise RuntimeError('安装包路径无效。')
         tf.extractall(target)
-    for bin_path in (target / 'ollama', target / 'bin' / 'ollama'):
-        if bin_path.exists():
+    for bin_path in [target / 'ollama', target / 'bin' / 'ollama', *target.rglob('ollama')]:
+        if bin_path.is_file():
             os.chmod(bin_path, 0o755)
     (target / 'release.json').write_text(json.dumps({'version': VERSION, 'platform': 'darwin'}, encoding='utf-8'), encoding='utf-8')
 
@@ -84,9 +95,12 @@ def ensure_runtime():
     if not archive.exists():
         archive.touch()
     existing = archive.stat().st_size
-    request = urllib.request.Request(URL, headers={'Range': f'bytes={existing}-'} if existing else {})
+    headers = {'User-Agent': 'Chengyan/0.5.0'}
+    if existing:
+        headers['Range'] = f'bytes={existing}-'
+    request = urllib.request.Request(URL, headers=headers)
     try:
-        response = urllib.request.urlopen(request, timeout=60)
+        response = urllib.request.urlopen(request, timeout=60, context=_ssl_context())
         if existing and response.status != 206:
             existing = 0
         total = int(response.headers.get('Content-Length', 0)) + existing

@@ -24,6 +24,11 @@ def ollama_executable():
     ):
         if private_bin.exists():
             return private_bin
+    runtime_root = (ROOT / 'runtime' / 'ollama').resolve()
+    if runtime_root.is_dir():
+        for found in runtime_root.rglob('ollama'):
+            if found.is_file():
+                return found.resolve()
     for candidate in (
         Path('/Applications/Ollama.app/Contents/Resources/ollama'),
         Path('/opt/homebrew/bin/ollama'),

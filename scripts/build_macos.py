@@ -88,6 +88,7 @@ def main():
         '--collect-submodules', 'pygments.styles',
         '--collect-data', 'docx',
         '--collect-data', 'pptx',
+        '--collect-data', 'certifi',
         '--log-level', 'WARN',
     ]
     for module in (

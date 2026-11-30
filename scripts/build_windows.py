@@ -19,7 +19,7 @@ arguments=[str(ROOT/'scripts/run.py'),'--name','Chengyan','--onedir','--windowed
     '--distpath',str(ROOT/'build/package'),'--workpath',str(ROOT/'build/pyinstaller'),
     '--specpath',str(ROOT/'build'),'--collect-all','rapidocr_onnxruntime',
     '--collect-submodules','pygments.lexers','--collect-submodules','pygments.styles',
-    '--collect-data','docx','--collect-data','pptx','--log-level','WARN']
+    '--collect-data','docx','--collect-data','pptx','--collect-data','certifi','--log-level','WARN']
 for module in ('PyQt5','PyQt6','PySide2','torch','tensorflow','paddle','paddlex','paddleocr',
                'scipy','pandas','matplotlib','IPython','jupyter','notebook','transformers','modelscope',
                'pytest','tkinter','ddgs','keyring','primp'):

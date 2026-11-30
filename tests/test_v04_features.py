@@ -924,6 +924,14 @@ class MiniBarUITests(unittest.TestCase):
                 download_models._unlock_file(h3)
                 h3.close()
 
+    def test_runtime_installer_uses_certifi_ssl_context(self):
+        import ssl
+        import certifi
+        from linetutor import runtime_installer
+        self.assertTrue(Path(certifi.where()).is_file())
+        ctx = runtime_installer._ssl_context()
+        self.assertIsInstance(ctx, ssl.SSLContext)
+
 
 if __name__ == '__main__':
     unittest.main()
