@@ -3,15 +3,19 @@ import atexit
 import ctypes
 from ctypes import wintypes
 import hashlib
+import subprocess
 import sys
 import time
-from PySide6.QtCore import Qt, QPoint, QRectF, QTimer, QBuffer, QIODevice, QAbstractNativeEventFilter, Signal
-from PySide6.QtGui import QFont, QColor, QKeySequence, QShortcut, QCursor, QPainter, QPen
+from PySide6.QtCore import Qt, QPoint, QRectF, QTimer, QBuffer, QIODevice, QAbstractNativeEventFilter, Signal, QUrl
+from PySide6.QtGui import QFont, QColor, QKeySequence, QShortcut, QCursor, QPainter, QPen, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget, QLabel, QToolButton,
     QPushButton, QFrame, QSystemTrayIcon, QMenu,
 )
 from .core import Tutor, Ollama, Library, load_settings, save_settings, image_bytes, ROOT, DATA
+from .paths import APP_DIR
+from .secrets import get_cloud_api_key
+from .updater import check_for_updates, download_and_verify_update
 from .service import stop_service
 from .sessions import SessionStore
 from .ambient import sample_window_background, derive_ambient_palette, color_distance
@@ -19,7 +23,7 @@ from .widgets import SingleLineView, MiniPromptInput, GripHandle, Worker, app_ic
 from .settings_ui import SettingsDialog
 from .library_ui import LibraryDialog, DetailsDialog
 from .chat_ui import ChatWindow, plain_answer
-from .design import APP_NAME, stylesheet, palette, icon, CaptionStyle, polish_caption
+from .design import APP_NAME, VERSION, stylesheet, palette, icon, CaptionStyle, polish_caption
 from .window_motion import WindowMotion
 
 STYLE = stylesheet()
@@ -92,6 +96,7 @@ class MainWindow(QWidget):
         self._ipc_server = None
         self.active_workers = []
         self._restoring = True
+        self._pending_update = None
         self.started_at = 0
         self.phase = ''
         self.has_tokens = False
@@ -266,6 +271,8 @@ class MainWindow(QWidget):
         self.setAcceptDrops(True)
         if native and self.settings['prewarm']:
             QTimer.singleShot(400, self.prewarm)
+        if native and self.settings.get('auto_check_updates', True):
+            QTimer.singleShot(4500, self._check_updates_silently)
 
     # ---- Session persistence helpers ----
     def _init_sessions(self):
@@ -614,6 +621,8 @@ class MainWindow(QWidget):
             self.settings['interaction'] = 'chat'
         if self.chat is None:
             self.chat = ChatWindow(self)
+            if self._pending_update:
+                self.chat.show_update_banner(self._pending_update)
         if normal:
             self.chat.set_normal()
         self.persist()
@@ -638,6 +647,7 @@ class MainWindow(QWidget):
         owner = self.chat if self.chat and self.chat.isVisible() else self
         dialog = SettingsDialog(self.settings, owner)
         dialog.applied.connect(self.configure)
+        dialog.updateRequested.connect(self.handle_update_action)
         dialog.exec()
 
     def show_library(self):
@@ -681,6 +691,13 @@ class MainWindow(QWidget):
         )
         menu.addAction('展开大窗', lambda: self.show_chat(normal=True))
         menu.addAction('复制回答', self.copy_answer)
+        cloud_ok = bool(
+            self.settings.get('cloud_enabled')
+            and get_cloud_api_key(self.settings.get('cloud_provider', 'deepseek'))
+            and self.records
+        )
+        if cloud_ok:
+            menu.addAction('用云端重算当前题', lambda: self.regenerate_last(force_route='cloud'))
         menu.addSeparator()
 
         adaptive = menu.addAction('自动融合背景')
@@ -834,7 +851,7 @@ class MainWindow(QWidget):
                 self.notice('这张图片暂时无法打开。')
 
     # ---- Core Q&A execution ----
-    def run_question(self, question, image=None, mode=None, previous=None, compact=None):
+    def run_question(self, question, image=None, mode=None, previous=None, compact=None, force_route=None):
         if self.busy:
             return False
         if compact is None:
@@ -880,6 +897,7 @@ class MainWindow(QWidget):
                 compact=compact,
                 on_think=w.think.emit,
                 on_trace=w.trace.emit,
+                force_route=force_route,
             ),
             self,
         )
@@ -896,7 +914,7 @@ class MainWindow(QWidget):
         worker.start()
         return True
 
-    def regenerate_last(self):
+    def regenerate_last(self, force_route=None):
         if self.busy or not self.records:
             return
         last = self.records.pop()
@@ -905,7 +923,7 @@ class MainWindow(QWidget):
         self._save_current_session()
         if self.chat:
             self.chat.reload_records()
-        self.run_question(last.get('question', ''), last.get('image'))
+        self.run_question(last.get('question', ''), last.get('image'), force_route=force_route)
 
     def edit_and_resend(self, turn_index, new_question):
         if self.busy or turn_index < 0 or turn_index >= len(self.records):
@@ -1069,6 +1087,50 @@ class MainWindow(QWidget):
 
         dlg.ready.connect(on_ready)
         dlg.exec()
+
+    def _check_updates_silently(self):
+        worker = Worker(lambda _: check_for_updates(VERSION), self)
+        self.active_workers.append(worker)
+
+        def on_done(info):
+            if info:
+                self._pending_update = info
+                if self.chat:
+                    self.chat.show_update_banner(info)
+
+        worker.result.connect(on_done)
+        worker.finished.connect(lambda: self.finish_worker(worker))
+        worker.start()
+
+    def handle_update_action(self, info):
+        if not info:
+            return
+        is_win_installed = sys.platform == 'win32' and (APP_DIR / 'installed.flag').is_file() and 'setup-x64.exe' in info.get('asset_name', '')
+        if not is_win_installed:
+            QDesktopServices.openUrl(QUrl(info.get('html_url') or 'https://github.com/ikemen2333/Chengyan/releases/latest'))
+            return
+        if self.chat:
+            self.chat.update_banner_btn.setEnabled(False)
+            self.chat.update_banner_btn.setText('下载中…')
+
+        worker = Worker(lambda _: download_and_verify_update(info), self)
+        self.active_workers.append(worker)
+
+        def on_downloaded(path):
+            subprocess.Popen([str(path)])
+            self.quit_app()
+
+        def on_err(msg):
+            if self.chat:
+                self.chat.update_banner_btn.setEnabled(True)
+                self.chat.update_banner_btn.setText('立即更新')
+                self.chat.status.setText('更新下载失败：' + str(msg)[:80])
+            QDesktopServices.openUrl(QUrl(info.get('html_url') or 'https://github.com/ikemen2333/Chengyan/releases/latest'))
+
+        worker.result.connect(on_downloaded)
+        worker.failed.connect(on_err)
+        worker.finished.connect(lambda: self.finish_worker(worker))
+        worker.start()
 
     def notice(self, text):
         if not self.busy:

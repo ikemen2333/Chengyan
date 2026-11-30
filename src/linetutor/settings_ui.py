@@ -3,13 +3,16 @@ from PySide6.QtCore import Qt, Signal, QTimer
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QStackedWidget, QWidget,
     QSlider, QLabel, QPushButton, QButtonGroup, QScrollArea, QFrame,
-    QApplication,
+    QApplication, QLineEdit,
 )
 from .settings import DEFAULTS
 from .library import Library
 from .transport import Ollama
+from .cloud import CLOUD_PRESETS, CloudClient
+from .secrets import get_cloud_api_key, set_cloud_api_key
+from .updater import check_for_updates
 from .design import APP_NAME, VERSION, THEMES, palette, polish_caption, icon, brand_icon, stylesheet, soft_shadow
-from .widgets import Switch, ModernComboBox, ThemeCard
+from .widgets import Switch, ModernComboBox, ThemeCard, Worker
 
 
 def _make_card(parent=None):
@@ -71,11 +74,14 @@ def _page_header(title, subtitle):
 
 class SettingsDialog(QDialog):
     applied = Signal(dict)
+    updateRequested = Signal(object)
 
     def __init__(self, settings, parent=None):
         super().__init__(parent)
         self.settings = settings.copy()
         self._cards = []
+        self._bg_workers = []
+        self._found_update = None
         self.setObjectName('settingsRoot')
         self.setWindowTitle(APP_NAME + ' · 偏好设置')
         self.resize(790, 620)
@@ -296,6 +302,87 @@ class SettingsDialog(QDialog):
         self.edge.setCurrentIndex(max(0, self.edge.findData(settings['image_edge'])))
         _add_card_row(ce, '截图清晰度', self.edge, '处理截图与公式时自动调整分辨率上限')
         p1l.addWidget(card_ex)
+
+        sec_cloud = QLabel('云端难题加速（可选）')
+        sec_cloud.setObjectName('sectionTitle')
+        p1l.addWidget(sec_cloud)
+
+        card_cl, ccl = _make_card()
+        self._cards.append(card_cl)
+        self.cloud_enabled = Switch('')
+        self.cloud_enabled.setChecked(bool(settings.get('cloud_enabled', False)))
+        _add_card_row(ccl, '启用云端难题加速', self.cloud_enabled, '日常查资料用本机，遇到复杂计算或未覆盖难题自动交由云端处理', divider=False)
+
+        self.cloud_provider = ModernComboBox()
+        self.cloud_provider.setMinimumWidth(210)
+        for pkey in ('deepseek', 'gemini', 'custom'):
+            self.cloud_provider.addItem(CLOUD_PRESETS[pkey]['label'], pkey)
+        cur_prov = settings.get('cloud_provider', 'deepseek')
+        self.cloud_provider.setCurrentIndex(max(0, self.cloud_provider.findData(cur_prov)))
+        _add_card_row(ccl, '服务商预设', self.cloud_provider, '支持 DeepSeek 官方、Google Gemini 与兼容服务')
+
+        self.cloud_url_edit = QLineEdit()
+        self.cloud_url_edit.setMinimumWidth(260)
+        self.cloud_url_edit.setPlaceholderText('https://api.deepseek.com/v1')
+        self.cloud_url_edit.setText(settings.get('cloud_base_url', CLOUD_PRESETS.get(cur_prov, {}).get('base_url', '')))
+        _add_card_row(ccl, '服务地址', self.cloud_url_edit, '请填写加密访问地址')
+
+        model_wrap = QWidget()
+        model_wrap.setStyleSheet('background:transparent;')
+        mw_lay = QHBoxLayout(model_wrap)
+        mw_lay.setContentsMargins(0, 0, 0, 0)
+        mw_lay.setSpacing(6)
+        self.cloud_model_preset = ModernComboBox()
+        self.cloud_model_preset.setMinimumWidth(145)
+        self.cloud_model_edit = QLineEdit()
+        self.cloud_model_edit.setMinimumWidth(160)
+        self.cloud_model_edit.setPlaceholderText('deepseek-flash / gemini-4-hydrogen')
+        self.cloud_model_edit.setText(settings.get('cloud_model', DEFAULTS['cloud_model']))
+        mw_lay.addWidget(self.cloud_model_preset)
+        mw_lay.addWidget(self.cloud_model_edit)
+        self._sync_cloud_model_choices(cur_prov, settings.get('cloud_model', DEFAULTS['cloud_model']))
+        _add_card_row(ccl, '云端模型', model_wrap, '可从推荐档位选取或直接修改名称')
+
+        self.cloud_key_edit = QLineEdit()
+        self.cloud_key_edit.setMinimumWidth(260)
+        self.cloud_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.cloud_key_edit.setPlaceholderText('仅保存于本机隔离凭据文件')
+        self.cloud_key_edit.setText(get_cloud_api_key(cur_prov))
+        _add_card_row(ccl, '访问密钥', self.cloud_key_edit, '不会写入普通设置或安装包')
+
+        self.cloud_think_level = ModernComboBox()
+        self.cloud_think_level.setMinimumWidth(185)
+        for lbl, val in [('轻度 (low)', 'low'), ('中度（推荐）', 'medium'), ('深度 (high)', 'high'), ('极深 (xhigh)', 'xhigh')]:
+            self.cloud_think_level.addItem(lbl, val)
+        self.cloud_think_level.setCurrentIndex(max(0, self.cloud_think_level.findData(settings.get('cloud_thinking_level', 'medium'))))
+        _add_card_row(ccl, '云端思考深度', self.cloud_think_level, '中度兼顾速度与准确率')
+
+        self.cloud_route_calc = Switch('')
+        self.cloud_route_calc.setChecked(bool(settings.get('cloud_route_calc', True)))
+        _add_card_row(ccl, '计算与推导题自动交由云端', self.cloud_route_calc, '检测到方程、矩阵、编码解码或代码排错时优先启用')
+
+        self.cloud_route_miss = Switch('')
+        self.cloud_route_miss.setChecked(bool(settings.get('cloud_route_miss', True)))
+        _add_card_row(ccl, '知识库未覆盖难题自动交由云端', self.cloud_route_miss, '本机资料查不到时由云端综合回答')
+
+        self.cloud_include_kb = Switch('')
+        self.cloud_include_kb.setChecked(bool(settings.get('cloud_include_kb', True)))
+        _add_card_row(ccl, '允许附带命中的课件片段', self.cloud_include_kb, '遇到需要套用课件公式的计算题时一并参考')
+
+        test_wrap = QWidget()
+        test_wrap.setStyleSheet('background:transparent;')
+        tw_lay = QHBoxLayout(test_wrap)
+        tw_lay.setContentsMargins(0, 0, 0, 0)
+        tw_lay.setSpacing(10)
+        self.cloud_test_status = QLabel('未测试')
+        self.cloud_test_status.setObjectName('muted')
+        self.cloud_test_btn = QPushButton('测试连接')
+        self.cloud_test_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cloud_test_btn.clicked.connect(self._test_cloud_clicked)
+        tw_lay.addWidget(self.cloud_test_status)
+        tw_lay.addWidget(self.cloud_test_btn)
+        _add_card_row(ccl, '连接状态', test_wrap)
+        p1l.addWidget(card_cl)
         p1l.addStretch()
         self.pages.addWidget(self.scroll_page(p1))
 
@@ -428,6 +515,37 @@ class SettingsDialog(QDialog):
         ab_row.addLayout(ab_txt, 1)
         ca.addWidget(ab_wrap)
         p3l.addWidget(card_ab)
+
+        sec_upd = QLabel('版本更新')
+        sec_upd.setObjectName('sectionTitle')
+        p3l.addWidget(sec_upd)
+
+        card_upd, cu = _make_card()
+        self._cards.append(card_upd)
+        self.auto_check_updates = Switch('')
+        self.auto_check_updates.setChecked(bool(settings.get('auto_check_updates', True)))
+        _add_card_row(cu, '启动时静默检查新版本', self.auto_check_updates, '发现新版本时仅在完整主窗口顶部提示，不打扰单行浮条', divider=False)
+
+        upd_wrap = QWidget()
+        upd_wrap.setStyleSheet('background:transparent;')
+        ul_lay = QHBoxLayout(upd_wrap)
+        ul_lay.setContentsMargins(0, 0, 0, 0)
+        ul_lay.setSpacing(8)
+        self.update_status_lbl = QLabel(f'当前 v{VERSION}')
+        self.update_status_lbl.setObjectName('muted')
+        self.check_update_btn = QPushButton('检查更新')
+        self.check_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.check_update_btn.clicked.connect(self._check_update_clicked)
+        self.install_update_btn = QPushButton('立即更新')
+        self.install_update_btn.setObjectName('primary')
+        self.install_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.install_update_btn.hide()
+        self.install_update_btn.clicked.connect(self._trigger_found_update)
+        ul_lay.addWidget(self.update_status_lbl)
+        ul_lay.addWidget(self.check_update_btn)
+        ul_lay.addWidget(self.install_update_btn)
+        _add_card_row(cu, '软件更新', upd_wrap, '与 GitHub Releases 保持同步，升级不丢失本地资料')
+        p3l.addWidget(card_upd)
         p3l.addStretch()
         self.pages.addWidget(self.scroll_page(p3))
 
@@ -453,10 +571,17 @@ class SettingsDialog(QDialog):
         for w in (
             self.adaptive, self.hover, self.close_to_tray, self.save_history,
             self.confidence, self.prewarm, self.agentic, self.web, self.strict, self.ocr,
+            self.cloud_enabled, self.cloud_route_calc, self.cloud_route_miss, self.cloud_include_kb,
+            self.auto_check_updates,
         ):
             w.toggled.connect(lambda: self.timer.start(100))
-        for w in (self.compact_lines, self.model_combo, self.answer_lang, self.memory_span, self.edge):
+        for w in (self.compact_lines, self.model_combo, self.answer_lang, self.memory_span, self.edge, self.cloud_think_level):
             w.currentIndexChanged.connect(lambda: self.timer.start(100))
+        self.cloud_provider.currentIndexChanged.connect(self._on_cloud_provider_changed)
+        self.cloud_model_preset.currentIndexChanged.connect(self._on_cloud_model_preset_changed)
+        self.cloud_url_edit.textEdited.connect(lambda: self.timer.start(250))
+        self.cloud_model_edit.textEdited.connect(lambda: self.timer.start(250))
+        self.cloud_key_edit.editingFinished.connect(self._save_cloud_key_and_apply)
         self._apply_card_styles()
 
     def _switch_page(self, idx):
@@ -585,6 +710,7 @@ class SettingsDialog(QDialog):
     def values(self):
         s = self.settings.copy()
         t = palette(s['theme'])
+        prov = self.cloud_provider.currentData() or s.get('cloud_provider', 'deepseek')
         s.update(
             adaptive_bg=self.adaptive.isChecked(),
             compact_lines=self.compact_lines.currentData(),
@@ -607,6 +733,15 @@ class SettingsDialog(QDialog):
             web_search=self.web.isChecked(),
             strict_sources=self.strict.isChecked(),
             ocr_mode='auto' if self.ocr.isChecked() else 'off',
+            cloud_enabled=self.cloud_enabled.isChecked(),
+            cloud_provider=prov,
+            cloud_base_url=self.cloud_url_edit.text().strip(),
+            cloud_model=self.cloud_model_edit.text().strip(),
+            cloud_thinking_level=self.cloud_think_level.currentData() or 'medium',
+            cloud_route_calc=self.cloud_route_calc.isChecked(),
+            cloud_route_miss=self.cloud_route_miss.isChecked(),
+            cloud_include_kb=self.cloud_include_kb.isChecked(),
+            auto_check_updates=self.auto_check_updates.isChecked(),
         )
         return s
 
@@ -632,13 +767,109 @@ class SettingsDialog(QDialog):
         self._apply_card_styles()
         self.apply()
 
+    def _sync_cloud_model_choices(self, prov, current_model=''):
+        preset = CLOUD_PRESETS.get(prov, CLOUD_PRESETS['custom'])
+        self.cloud_model_preset.blockSignals(True)
+        self.cloud_model_preset.clear()
+        for m in preset.get('models', []):
+            self.cloud_model_preset.addItem(m, m)
+        self.cloud_model_preset.addItem('自定义输入', '__custom__')
+        idx = self.cloud_model_preset.findData(current_model)
+        self.cloud_model_preset.setCurrentIndex(idx if idx >= 0 else self.cloud_model_preset.count() - 1)
+        self.cloud_model_preset.blockSignals(False)
+
+    def _on_cloud_provider_changed(self):
+        prov = self.cloud_provider.currentData() or 'deepseek'
+        preset = CLOUD_PRESETS.get(prov, CLOUD_PRESETS['custom'])
+        if preset.get('base_url'):
+            self.cloud_url_edit.setText(preset['base_url'])
+        if preset.get('default_model'):
+            self.cloud_model_edit.setText(preset['default_model'])
+        self._sync_cloud_model_choices(prov, self.cloud_model_edit.text().strip())
+        self.cloud_key_edit.setText(get_cloud_api_key(prov))
+        self.cloud_test_status.setText('未测试')
+        self.apply()
+
+    def _on_cloud_model_preset_changed(self):
+        val = self.cloud_model_preset.currentData()
+        if val and val != '__custom__':
+            self.cloud_model_edit.setText(val)
+            self.apply()
+
+    def _save_cloud_key_and_apply(self):
+        prov = self.cloud_provider.currentData() or 'deepseek'
+        set_cloud_api_key(self.cloud_key_edit.text(), provider=prov)
+        self.apply()
+
+    def _test_cloud_clicked(self):
+        self._save_cloud_key_and_apply()
+        cfg = self.values()
+        key = self.cloud_key_edit.text().strip()
+        self.cloud_test_btn.setEnabled(False)
+        self.cloud_test_status.setText('测试中…')
+
+        def task(_):
+            return CloudClient(cfg, api_key=key).test_connection()
+
+        worker = Worker(task, self)
+        self._bg_workers.append(worker)
+
+        def done(res):
+            _, msg = res
+            self.cloud_test_status.setText(msg)
+            self.cloud_test_btn.setEnabled(True)
+
+        def err(msg):
+            self.cloud_test_status.setText(msg[:60])
+            self.cloud_test_btn.setEnabled(True)
+
+        worker.result.connect(done)
+        worker.failed.connect(err)
+        worker.finished.connect(lambda w=worker: self._finish_bg(w))
+        worker.start()
+
+    def _check_update_clicked(self):
+        self.check_update_btn.setEnabled(False)
+        self.install_update_btn.hide()
+        self.update_status_lbl.setText('检查中…')
+        worker = Worker(lambda _: check_for_updates(VERSION), self)
+        self._bg_workers.append(worker)
+
+        def done(info):
+            self.check_update_btn.setEnabled(True)
+            self._found_update = info
+            if info:
+                self.update_status_lbl.setText(f"发现新版本 {info['tag']}")
+                self.install_update_btn.show()
+            else:
+                self.update_status_lbl.setText(f'已是最新版本 v{VERSION}')
+
+        worker.result.connect(done)
+        worker.failed.connect(lambda _: (self.check_update_btn.setEnabled(True), self.update_status_lbl.setText('检查失败，请稍后重试')))
+        worker.finished.connect(lambda w=worker: self._finish_bg(w))
+        worker.start()
+
+    def _trigger_found_update(self):
+        if self._found_update:
+            self.updateRequested.emit(self._found_update)
+
+    def _finish_bg(self, worker):
+        if worker in self._bg_workers:
+            self._bg_workers.remove(worker)
+        worker.deleteLater()
+
     def accept(self):
         self.timer.stop()
+        set_cloud_api_key(self.cloud_key_edit.text(), provider=self.cloud_provider.currentData() or 'deepseek')
         self.apply()
         super().accept()
 
     def closeEvent(self, event):
         self.timer.stop()
+        set_cloud_api_key(self.cloud_key_edit.text(), provider=self.cloud_provider.currentData() or 'deepseek')
+        for w in list(self._bg_workers):
+            if w.isRunning():
+                w.wait(500)
         self.apply()
         super().closeEvent(event)
 

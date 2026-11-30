@@ -4,7 +4,7 @@
 
 **主打单行隐形悬浮伴读 · 离线优先的本地知识库与学术推理工作台**
 
-[![版本](https://img.shields.io/badge/版本-v0.5.0-18181b?style=flat-square)](CHANGELOG.md)
+[![版本](https://img.shields.io/badge/版本-v0.6.0-18181b?style=flat-square)](CHANGELOG.md)
 [![协议](https://img.shields.io/badge/开源协议-AGPL--3.0--or--later-3f5f8a?style=flat-square)](LICENSE)
 [![支持平台](https://img.shields.io/badge/支持系统-Windows%20x64%20%7C%20macOS%20Apple%20Silicon-4a5568?style=flat-square)](#-下载与安装指南)
 [![隐私架构](https://img.shields.io/badge/隐私保护-100%25%20本地回环推理-2f7a5e?style=flat-square)](#-隐私与安全设计)
@@ -68,7 +68,8 @@
 - **预索引混合知识库（RAG）**：拖入 PDF、PPTX（自动对纯图课件触发快速 OCR）、DOCX、Markdown、TXT 或图片，即自动提取结构化摘要、中英双语关键词，并生成 `qwen3-embedding:0.6b` 本地语义向量；检索时自动合并同页切片，并向前向后自动补全 `continued` 续页与多步推演相邻页。
 - **有状态本地 Python 代码解释器（`run_python`）**：同一轮对话中变量状态持久化保留；注入原始 `USER_INPUT` 与 `OCR_TEXT` 变量，彻底避免本地 9B 小模型在统计字符数、密文矩阵、进制/IPv6、线性代数等计算中出现幻觉；内置 AST 白名单、零文件/零网络权限与 3 秒强制超时保护。
 - **Agentic 工具循环与 KV-Cache 纪律**：支持最多 8 轮工具推理循环（`search_knowledge`、`read_document_context`、`run_python`、可选免密 `search_web`），自动裁剪 2 轮之前的旧工具输出且严格保持系统前缀不可变，内置思维链防死循环检测。
-- **双本地后端与干净的显存生命周期**：开箱内置隔离版私有 Ollama（`127.0.0.1:11434`），同时支持无缝切换至本地 OpenAI 兼容 `/v1` 网关（例如本机 `llama.cpp` 的 `127.0.0.1:8080/v1`），向量计算强制 CPU 隔离以免抢占对话显存；支持闲置 5 分钟自动卸载、设置页一键立即释放显存，以及退出时零后台残留。
+- **双本地后端 + 可选智能云端混合路由（`v0.6.0` 新增）**：开箱内置隔离版私有 Ollama（`127.0.0.1:11434`），支持一键接入 **DeepSeek 官方（`deepseek-flash`）** 与 **Google Gemini（`gemini-4-hydrogen` / `gemini-4-neon`）** 或任意兼容 `/v1` 接口；单行浮条无需额外下拉框，检测到数学计算、密码编码、代码排错或知识库未覆盖难题自动交由云端+本地 `run_python` 验算（支持 `! ` 强制云端 / `@ ` 强制本地），断网自动回退本地，密钥隔离存储于 `secrets.json`。
+- **内置静默版本更新检测（`v0.6.0` 新增）**：启动后静默检测 GitHub Releases 新版本（断网零报错、绝不打扰单行浮条），Windows 支持 SHA256 校验后直接覆盖升级，升级不丢本地模型与知识库。
 - **安装包轻量极速，首次运行自动配环境**：GitHub 发布的安装包**不包含大模型权重（约 150–170 MB）**，普通用户无需自己配 Python，打开后会自动识别本机显卡显存 / Mac 统一内存并推荐最合适的量化模型。
 
 ---
@@ -102,14 +103,14 @@
 ### Windows 10 / 11 (x64)
 
 1. 前往 [**Releases 页面**](https://github.com/ikemen2333/Chengyan/releases) 下载：
-   - **安装向导版（推荐）**：`Chengyan-v0.5.0-setup-x64.exe`（默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Chengyan`，**无需管理员权限**；你的模型权重与知识库保存在独立目录 `%LOCALAPPDATA%\Programs\ChengyanData`，后续升级或卸载软件本体不会误删模型和笔记）。
-   - **绿色便携版**：`Chengyan-v0.5.0-windows-x64.zip`（解压到任意目录，直接双击 `Chengyan.exe` 运行）。
+   - **安装向导版（推荐）**：`Chengyan-v0.6.0-setup-x64.exe`（默认安装到当前用户的 `%LOCALAPPDATA%\Programs\Chengyan`，**无需管理员权限**；你的模型权重与知识库保存在独立目录 `%LOCALAPPDATA%\Programs\ChengyanData`，后续升级或卸载软件本体不会误删模型和笔记）。
+   - **绿色便携版**：`Chengyan-v0.6.0-windows-x64.zip`（解压到任意目录，直接双击 `Chengyan.exe` 运行）。
 2. 若遇到 **Windows SmartScreen（Windows 已保护你的电脑）** 蓝屏提示（因为独立开源软件未购买商业签名证书）：点击 **「更多信息」** → **「仍要运行」**。
 3. 首次打开后，在引导窗口点击 **「一键准备离线环境」**，程序会自动下载私有 Ollama 引擎与匹配你硬件的模型，完成后即可开始使用。
 
 ### macOS (Apple Silicon M1 / M2 / M3 / M4)
 
-1. 前往 [**Releases 页面**](https://github.com/ikemen2333/Chengyan/releases) 下载 **`Chengyan-v0.5.0-macos-arm64.dmg`**。
+1. 前往 [**Releases 页面**](https://github.com/ikemen2333/Chengyan/releases) 下载 **`Chengyan-v0.6.0-macos-arm64.dmg`**。
 2. 双击打开 `.dmg`，将 **`Chengyan.app`** 拖入右侧 **`Applications（应用程序）`** 文件夹。
 3. **首次打开授权说明**：由于开源项目未进行 Apple 付费开发者公证，首次双击若提示「无法验证开发者」或「已损坏，无法打开」，请按以下任一方式放行：
    - **方式 A（推荐）**：在「终端 Terminal」中执行一次命令清除隔离属性：
@@ -227,16 +228,16 @@ python scripts/run.py
 ```powershell
 # Windows 便携压缩包 + Inno Setup 安装包
 .\.venv\Scripts\python.exe scripts\build_windows.py
-.\.venv\Scripts\python.exe scripts\package_release.py --output releases\0.5.0
-.\.venv\Scripts\python.exe scripts\build_installer.py --output releases\0.5.0
+.\.venv\Scripts\python.exe scripts\package_release.py --output releases\0.6.0
+.\.venv\Scripts\python.exe scripts\build_installer.py --output releases\0.6.0
 ```
 
 ```bash
 # macOS .app 应用包 + .dmg 镜像
-./.venv/bin/python scripts/build_macos.py --output releases/0.5.0
+./.venv/bin/python scripts/build_macos.py --output releases/0.6.0
 ```
 
-推送形如 `v*` 的标签（如 `git tag v0.5.0 && git push origin v0.5.0`）将自动触发 [`.github/workflows/release.yml`](.github/workflows/release.yml) 在 GitHub Actions 上同步编译发布 Windows 与 macOS 安装包。
+推送形如 `v*` 的标签（如 `git tag v0.6.0 && git push origin v0.6.0`）将自动触发 [`.github/workflows/release.yml`](.github/workflows/release.yml) 在 GitHub Actions 上同步编译发布 Windows 与 macOS 安装包。
 
 </details>
 

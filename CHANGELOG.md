@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0 — 2026-11-30
+
+- **Zero-Clutter Smart Hybrid Cloud Routing (`src/linetutor/router.py`, `src/linetutor/cloud.py`)**: Keep local KB lookups and strict local mode on private Ollama while automatically escalating calculation/math/cipher/code/OCR-screenshot or KB-miss hard queries to **DeepSeek (`deepseek-flash`)**, **Google Gemini (`gemini-4-hydrogen` / `gemini-4-neon`, default `medium` thinking + `thought_signature` tool continuity)**, or any OpenAI-compatible `/v1` endpoint — preserving full local `run_python` sandbox verification and matched KB formulas.
+- **Uncluttered Single-Line Overrides**: Keep the 44px ambient floating mini-bar clean with invisible prefix overrides (`! ` force cloud, `@ ` force local), subtle `云端推演…` phase text, `···` menu **用云端重算当前题**, and chat card **云端重算** action with automatic fallback to local models on network/HTTP failure.
+- **Isolated Credential Store (`src/linetutor/secrets.py`)**: Store per-provider keys exclusively in `DATA/secrets.json` (never in `settings.json`, logs, or release packages).
+- **Silent Built-in GitHub Releases Updater (`src/linetutor/updater.py`)**: Silently checks `releases/latest` offline-safely in the background, surfaces a dismissible banner inside the main Chat window (never interrupting the floating mini-bar), verifies SHA256 against `SHA256SUMS.txt` on Windows setup downloads, and adds one-click **检查更新** in Preferences.
+
 ## 0.5.0 — 2026-11-30
 
 - **Mini-Harness v0.5 & Code Interpreter**: Add turn-scoped stateful `PythonSession` preserving variables across multi-round `run_python` calls, pre-bind exact `USER_INPUT` and `OCR_TEXT` variables, and enforce round-trip forward/inverse self-verification guidance; expand tool budget to 8 rounds with final-round synthesis lock.

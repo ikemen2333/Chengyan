@@ -44,7 +44,16 @@ DEFAULTS = {
     'chat_y': None,
     'sidebar_collapsed': False,
     'show_confidence': True,
-    'settings_version': 5,
+    'cloud_enabled': False,
+    'cloud_provider': 'deepseek',
+    'cloud_base_url': 'https://api.deepseek.com/v1',
+    'cloud_model': 'deepseek-flash',
+    'cloud_thinking_level': 'medium',
+    'cloud_route_calc': True,
+    'cloud_route_miss': True,
+    'cloud_include_kb': True,
+    'auto_check_updates': True,
+    'settings_version': 6,
 }
 
 
@@ -74,6 +83,8 @@ def load_settings():
     if ver < 5:
         result['think_mode'] = True
         result['settings_version'] = 5
+    if ver < 6:
+        result['settings_version'] = 6
 
     result['font_size'] = max(11, min(32, int(result['font_size'])))
     result['width'] = max(260, min(3000, int(result['width'])))
@@ -91,13 +102,19 @@ def load_settings():
         result['answer_language'] = 'auto'
     if result['theme'] not in ('cloud', 'sand', 'sage', 'night'):
         result['theme'] = 'cloud'
+    if result.get('cloud_provider') not in ('deepseek', 'gemini', 'custom'):
+        result['cloud_provider'] = 'deepseek'
+    if result.get('cloud_thinking_level') not in ('low', 'medium', 'high', 'xhigh'):
+        result['cloud_thinking_level'] = 'medium'
+    for flag_key in ('cloud_enabled', 'cloud_route_calc', 'cloud_route_miss', 'cloud_include_kb', 'auto_check_updates'):
+        result[flag_key] = bool(result.get(flag_key, DEFAULTS[flag_key]))
     result['close_to_tray'] = bool(result.get('close_to_tray', False))
     return result
 
 
 def save_settings(settings):
     result = DEFAULTS | {k: v for k, v in settings.items() if k in DEFAULTS}
-    result['settings_version'] = 5
+    result['settings_version'] = 6
     temp = DATA / 'settings.tmp'
     temp.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
     temp.replace(DATA / 'settings.json')

@@ -12,6 +12,8 @@ from .core import MODE_LABELS
 from .library import Library, SUPPORTED
 from .library_ui import DetailsDialog
 from .markdown_view import render_markdown_html
+from .secrets import get_cloud_api_key
+from .settings import load_settings
 from .widgets import app_icon, Switch, ModernComboBox
 from .design import APP_NAME, icon, palette, soft_shadow, polish_menu
 
@@ -79,6 +81,7 @@ class ChatInput(QPlainTextEdit):
 class MessageCard(QFrame):
     editRequested = Signal(int, str)
     regenerateRequested = Signal()
+    cloudRegenerateRequested = Signal()
 
     def __init__(self, role, text='', image=None, turn_index=0, theme_key='cloud', parent=None):
         super().__init__(parent)
@@ -236,6 +239,14 @@ class MessageCard(QFrame):
             self.regen_btn.clicked.connect(self.regenerateRequested.emit)
             actions.addWidget(self.regen_btn)
 
+            self.cloud_regen_btn = QPushButton('云端重算')
+            self.cloud_regen_btn.setObjectName('quiet')
+            self.cloud_regen_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.cloud_regen_btn.setStyleSheet('font-size:12px;padding:3px 8px;')
+            self.cloud_regen_btn.hide()
+            self.cloud_regen_btn.clicked.connect(self.cloudRegenerateRequested.emit)
+            actions.addWidget(self.cloud_regen_btn)
+
             self.sources = QPushButton('参考来源')
             self.sources.setObjectName('quiet')
             self.sources.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -386,6 +397,9 @@ class MessageCard(QFrame):
             elif tool == 'run_python':
                 calc_used = True
                 details.append(f'沙箱程序验算：{q}')
+            elif tool == 'cloud_route':
+                pills.insert(0, q or '云端加速')
+                details.append(f'由 {q or "云端模型"} 推演计算')
         pills = []
         if local_hits:
             pills.append(f'本地知识库 · {local_hits} 处')
@@ -439,6 +453,8 @@ class MessageCard(QFrame):
         self._render_rich()
 
         meta = []
+        if not self.is_user and result.get('backend_label'):
+            meta.append(result['backend_label'])
         if result.get('kind') in ('choice', 'fill', 'unknown'):
             meta.append('把握：' + result.get('confidence_label', '低'))
         self.meta.setText(' · '.join(meta))
@@ -457,6 +473,9 @@ class MessageCard(QFrame):
         self.copy.setEnabled(True)
         if not self.is_user:
             self.regen_btn.show()
+            cur_s = load_settings()
+            cloud_ok = bool(cur_s.get('cloud_enabled') and get_cloud_api_key(cur_s.get('cloud_provider', 'deepseek')))
+            self.cloud_regen_btn.setVisible(cloud_ok and result.get('backend', 'local') == 'local')
             if '```' in self.raw or '|' in self.raw:
                 self.copy_md.show()
         self.fit_text()
@@ -620,6 +639,32 @@ class ChatWindow(QMainWindow):
         self.export_button.clicked.connect(self.export)
         toolbar.addWidget(self.export_button)
         layout.addWidget(header_bar)
+
+        self._pending_update = None
+        self.update_banner = QFrame()
+        self.update_banner.setObjectName('updateBanner')
+        ub_lay = QHBoxLayout(self.update_banner)
+        ub_lay.setContentsMargins(24, 6, 24, 6)
+        ub_lay.setSpacing(10)
+        self.update_banner_lbl = QLabel('')
+        self.update_banner_lbl.setStyleSheet('font-size:12.5px;')
+        ub_lay.addWidget(self.update_banner_lbl, 1)
+        self.update_banner_btn = QPushButton('立即更新')
+        self.update_banner_btn.setObjectName('primary')
+        self.update_banner_btn.setFixedHeight(26)
+        self.update_banner_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_banner_btn.clicked.connect(
+            lambda: self.controller.handle_update_action(self._pending_update) if self._pending_update else None
+        )
+        ub_lay.addWidget(self.update_banner_btn)
+        close_upd = QPushButton('×')
+        close_upd.setObjectName('quiet')
+        close_upd.setFixedSize(26, 26)
+        close_upd.setCursor(Qt.CursorShape.PointingHandCursor)
+        close_upd.clicked.connect(self.update_banner.hide)
+        ub_lay.addWidget(close_upd)
+        self.update_banner.hide()
+        layout.addWidget(self.update_banner)
 
         body_col = QWidget()
         body_col.setObjectName('chatBody')
@@ -827,7 +872,18 @@ class ChatWindow(QMainWindow):
         for chip_btn, ico_name in getattr(self, '_starter_specs', ()):
             chip_btn.setIcon(icon(ico_name, t['text2']))
         soft_shadow(self.composer, self.controller.settings['theme'], blur=18, y=4)
+        self.update_banner.setStyleSheet(
+            f"QFrame#updateBanner {{background:{t['soft']};border-bottom:1px solid {t['line']};}}"
+        )
         self.refresh_sessions()
+
+    def show_update_banner(self, info):
+        if not info:
+            self.update_banner.hide()
+            return
+        self._pending_update = info
+        self.update_banner_lbl.setText(f"发现新版本 {info.get('tag', '')} · 升级不丢失本地模型与知识库")
+        self.update_banner.show()
 
     def sync_settings(self):
         s = self.controller.settings
@@ -969,6 +1025,7 @@ class ChatWindow(QMainWindow):
         reply.copy.setEnabled(False)
         reply.raw = ''
         reply.regenerateRequested.connect(self.controller.regenerate_last)
+        reply.cloudRegenerateRequested.connect(lambda: self.controller.regenerate_last(force_route='cloud'))
         if record.get('thinking'):
             reply.append_think(record['thinking'])
         for tr in record.get('traces') or []:

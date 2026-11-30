@@ -16,6 +16,9 @@ from .ocr import image_bytes, ocr_image
 from .transport import Ollama, Cancelled, checked
 from .library import Library, SUPPORTED, extract_pages, split_text, terms
 from .web_search import search_web as web_search_query
+from .cloud import CloudClient
+from .router import decide_route, parse_route_prefix
+from .secrets import get_cloud_api_key
 
 SCHEMA = {
     'type': 'object',
@@ -641,6 +644,7 @@ class Tutor:
         compact=False,
         on_think=None,
         on_trace=None,
+        force_route=None,
     ):
         start = time.perf_counter()
         warnings = []
@@ -654,7 +658,6 @@ class Tutor:
         strict = bool(self.settings.get('strict_sources', False))
         use_agentic = bool(docs) and bool(self.settings.get('agentic_rag', True))
         allow_web = bool(self.settings.get('web_search', True)) and not strict and bool(self.settings.get('agentic_rag', True))
-        use_tools = use_agentic or allow_web
 
         if strict and not docs:
             return {
@@ -668,15 +671,21 @@ class Tutor:
                 'references': [],
                 'traces': [],
                 'thinking': '',
+                'backend': 'local',
+                'backend_label': '本地模型',
+                'route_reason': 'strict_sources',
                 'stats': timing | {'pipeline_seconds': round(time.perf_counter() - start, 3), 'tokens_per_second': None},
                 'warnings': ['严格资料模式没有已导入的相关资料，已停止猜测。'],
                 'history': [],
             }
 
+        cloud_key = get_cloud_api_key(self.settings.get('cloud_provider', 'deepseek'))
+        cloud_possible = bool(self.settings.get('cloud_enabled', False) and cloud_key and not strict and force_route != 'local')
+
         query = question.strip()
         if image:
             timing['recognition_route'] = 'native_vision'
-            if docs and self.settings.get('ocr_mode', 'auto') != 'off':
+            if (docs or cloud_possible) and self.settings.get('ocr_mode', 'auto') != 'off':
                 on_status('正在读图…')
                 stage = time.perf_counter()
                 try:
@@ -689,37 +698,7 @@ class Tutor:
 
         checked(cancel)
 
-        # Build system prompt (always deep thinking on local models)
-        use_think = True
-        sys_parts = [CHAT_SYSTEM]
-        if mode == 'essay':
-            sys_parts.append('请直接给出条理清晰、论证充分的论述正文。')
-        elif mode == 'explain':
-            sys_parts.append('请逐步推导、条理清晰地详细解释原因和关键概念。')
-        if compact:
-            sys_parts.append(COMPACT_CHAT_ADDON)
-        lang_rule = _language_rule(self.settings)
-        if lang_rule:
-            sys_parts.append(lang_rule)
-        if use_agentic:
-            sys_parts.append(AGENTIC_KB_ADDON)
-            catalog = self.library.catalog(course, limit=20)
-            if catalog:
-                cards = []
-                for d in catalog:
-                    meta = []
-                    if d.get('keywords'):
-                        meta.append(f"关键词：{d['keywords']}")
-                    if d.get('summary'):
-                        meta.append(f"摘要：{d['summary']}")
-                    cards.append(f"- 《{d['name']}》[{d['course']}] " + ('；'.join(meta) if meta else ''))
-                sys_parts.append(f'当前可用本地知识库文档索引（共 {len(docs)} 份，已提前提取主题）：\n' + '\n'.join(cards))
-        elif allow_web:
-            sys_parts.append(WEB_ONLY_ADDON)
-        if strict:
-            sys_parts.append(STRICT_KB_ADDON)
-
-        # Pre-retrieval: inject strong matches immediately so the model doesn't waste a tool round-trip.
+        # Pre-retrieval first so router knows whether local KB already strongly covers this question.
         preloaded_hits = []
         direct_context = ''
         if docs and query and not use_agentic:
@@ -746,6 +725,9 @@ class Tutor:
                     'references': [],
                     'traces': [],
                     'thinking': '',
+                    'backend': 'local',
+                    'backend_label': '本地模型',
+                    'route_reason': 'strict_sources',
                     'stats': timing | {'pipeline_seconds': round(time.perf_counter() - start, 3), 'tokens_per_second': None},
                     'warnings': ['严格资料模式没有找到相关资料，已停止猜测。'],
                     'history': [],
@@ -801,6 +783,74 @@ class Tutor:
                     + '\n</preloaded_local_knowledge>'
                 )
 
+        route = decide_route(
+            self.settings,
+            question,
+            ocr_text=recognized,
+            preloaded_hits=preloaded_hits or references,
+            has_local_docs=bool(docs),
+            force_route=force_route,
+            has_image=bool(image),
+            api_key=cloud_key,
+        )
+        active_backend = route['target']
+        stream_client = self.ollama
+        active_backend_label = '本地模型'
+        if active_backend == 'cloud':
+            try:
+                stream_client = CloudClient(self.settings, api_key=cloud_key)
+                active_backend_label = stream_client.display_label()
+            except Exception as exc:
+                warnings.append(f'云端配置不可用，已切换本地模型：{exc}')
+                active_backend = 'local'
+                stream_client = self.ollama
+                active_backend_label = '本地模型'
+
+        if active_backend == 'local':
+            if self.settings['model'] not in self.ollama.models():
+                raise ValueError('本地模型未安装，请先运行模型安装工具或切换已安装的模型。')
+
+        saved_direct_context = direct_context
+        saved_refs = list(references)
+        saved_preloaded = list(preloaded_hits)
+        saved_ref_map = dict(ref_map)
+        cloud_use_kb = (active_backend == 'local') or bool(route.get('include_kb', True))
+        if not cloud_use_kb:
+            direct_context = ''
+            references = []
+            preloaded_hits = []
+            ref_map = {}
+
+        # Build system prompt (always deep thinking on local & cloud reasoning models)
+        use_think = True
+        sys_parts = [CHAT_SYSTEM]
+        if mode == 'essay':
+            sys_parts.append('请直接给出条理清晰、论证充分的论述正文。')
+        elif mode == 'explain':
+            sys_parts.append('请逐步推导、条理清晰地详细解释原因和关键概念。')
+        if compact:
+            sys_parts.append(COMPACT_CHAT_ADDON)
+        lang_rule = _language_rule(self.settings)
+        if lang_rule:
+            sys_parts.append(lang_rule)
+        if use_agentic and cloud_use_kb:
+            sys_parts.append(AGENTIC_KB_ADDON)
+            catalog = self.library.catalog(course, limit=20)
+            if catalog:
+                cards = []
+                for d in catalog:
+                    meta = []
+                    if d.get('keywords'):
+                        meta.append(f"关键词：{d['keywords']}")
+                    if d.get('summary'):
+                        meta.append(f"摘要：{d['summary']}")
+                    cards.append(f"- 《{d['name']}》[{d['course']}] " + ('；'.join(meta) if meta else ''))
+                sys_parts.append(f'当前可用本地知识库文档索引（共 {len(docs)} 份，已提前提取主题）：\n' + '\n'.join(cards))
+        elif allow_web:
+            sys_parts.append(WEB_ONLY_ADDON)
+        if strict:
+            sys_parts.append(STRICT_KB_ADDON)
+
         user_text = question.strip() or '请看看这张图片并说明重点。'
         if recognized and use_agentic:
             user_text += f'\n\n（图片中识别出的文字供检索参考：{recognized[:600]}）'
@@ -828,7 +878,7 @@ class Tutor:
                 on_think(chunk)
 
         tools_list = [PYTHON_TOOL]
-        if use_agentic:
+        if use_agentic and cloud_use_kb:
             tools_list.extend(KB_TOOLS)
         if allow_web:
             tools_list.append(WEB_TOOL)
@@ -846,7 +896,10 @@ class Tutor:
         loop_recovered = False
         for round_idx in range(max_rounds):
             checked(cancel)
-            on_status('正在思考…' if use_think else '正在整理回答…')
+            if active_backend == 'cloud':
+                on_status('云端推演…' if compact else f'{active_backend_label}推演中…')
+            else:
+                on_status('正在思考…' if use_think else '正在整理回答…')
             round_tokens = []
             is_final_round = (round_idx == max_rounds - 1 and bool(traces))
             if is_final_round:
@@ -877,7 +930,7 @@ class Tutor:
                 on_token(tok)
 
             try:
-                content, stats = self.ollama.stream(
+                content, stats = stream_client.stream(
                     req_messages,
                     round_on_token,
                     cancel=cancel,
@@ -886,7 +939,29 @@ class Tutor:
                     on_think=handle_think,
                     num_predict=predict_budget,
                 )
-            except RuntimeError as exc:
+            except Exception as exc:
+                if isinstance(exc, Cancelled):
+                    raise
+                if active_backend == 'cloud' and round_idx == 0 and not streamed_any:
+                    try:
+                        local_models = self.ollama.models()
+                    except Exception:
+                        local_models = []
+                    if self.settings['model'] in local_models:
+                        warnings.append(f'云端请求失败（{str(exc)[:60]}），已自动切换本地模型。')
+                        active_backend = 'local'
+                        stream_client = self.ollama
+                        active_backend_label = '本地模型'
+                        if not cloud_use_kb and saved_direct_context:
+                            references = list(saved_refs)
+                            preloaded_hits = list(saved_preloaded)
+                            ref_map = dict(saved_ref_map)
+                            messages[-1] = {**messages[-1], 'content': messages[-1]['content'] + saved_direct_context}
+                        if use_agentic and not any(t['function']['name'] == 'search_knowledge' for t in (tools_param or [])):
+                            tools_list = [PYTHON_TOOL] + list(KB_TOOLS) + ([WEB_TOOL] if allow_web else [])
+                            tools_param = tools_list
+                        continue
+                    raise
                 # If backend/model does not support native tools, fallback smoothly to direct retrieval once.
                 if tools_param and round_idx == 0 and ('tool' in str(exc).lower() or 'HTTP 400' in str(exc)):
                     warnings.append('当前模型不支持自主工具调用，已自动切换为直接检索。')
@@ -988,6 +1063,12 @@ class Tutor:
         if stats.get('truncated'):
             warnings.append('回答达到最大输出长度，可在设置中调高回答长度后重试。')
 
+        if active_backend == 'cloud':
+            cloud_trace = {'tool': 'cloud_route', 'query': active_backend_label, 'hits': 1}
+            traces.insert(0, cloud_trace)
+            if on_trace:
+                on_trace(cloud_trace)
+
         thinking_text = ''.join(all_thinking).strip()
         return {
             'kind': 'explain' if mode == 'chat' else mode,
@@ -1000,6 +1081,9 @@ class Tutor:
             'references': references,
             'traces': traces,
             'thinking': thinking_text,
+            'backend': active_backend,
+            'backend_label': active_backend_label,
+            'route_reason': route['reason'],
             'stats': stats,
             'warnings': warnings,
             'history': [
@@ -1020,12 +1104,14 @@ class Tutor:
         compact=False,
         on_think=None,
         on_trace=None,
+        force_route=None,
     ):
         mode = mode or self.settings['answer_mode']
+        prefix_route, clean_question = parse_route_prefix(question)
+        effective_route = force_route or prefix_route
+        question = clean_question
         if not question.strip() and not image:
             raise ValueError('请输入问题或粘贴截图。')
-        if self.settings['model'] not in self.ollama.models():
-            raise ValueError('本地模型未安装，请先运行模型安装工具或切换已安装的模型。')
 
         # Natural streaming + thinking + agentic knowledge base for chat / explain / essay
         if mode in ('chat', 'explain', 'essay'):
@@ -1040,7 +1126,11 @@ class Tutor:
                 compact=compact,
                 on_think=on_think,
                 on_trace=on_trace,
+                force_route=effective_route,
             )
+
+        if self.settings['model'] not in self.ollama.models():
+            raise ValueError('本地模型未安装，请先运行模型安装工具或切换已安装的模型。')
 
         # Structured concise practice mode (auto / choice / fill) — preserved for strict exam practice & compatibility
         start = time.perf_counter()

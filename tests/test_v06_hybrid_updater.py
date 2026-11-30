@@ -1,0 +1,305 @@
+import hashlib
+import json
+import os
+os.environ['QT_QPA_PLATFORM'] = 'offscreen'
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
+
+import numpy as np
+from PySide6.QtWidgets import QApplication, QLabel
+
+from linetutor import core, library as lib, paths, secrets, settings as settings_mod, updater
+from linetutor.cloud import CloudClient, validate_cloud_url
+from linetutor.router import decide_route, is_calculation_or_hard_query, parse_route_prefix
+from linetutor.settings_ui import SettingsDialog
+
+app = QApplication.instance() or QApplication([])
+
+
+class HybridRouterAndSecretsTests(unittest.TestCase):
+    def test_secrets_isolated_from_settings_and_per_provider(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            with patch.object(paths, 'DATA', data_dir), patch.object(settings_mod, 'DATA', data_dir):
+                secrets.set_cloud_api_key('ds-test-key', provider='deepseek')
+                secrets.set_cloud_api_key('gm-test-key', provider='gemini')
+                settings_mod.save_settings({**settings_mod.DEFAULTS, 'cloud_enabled': True, 'cloud_provider': 'gemini'})
+                raw_settings = (data_dir / 'settings.json').read_text(encoding='utf-8')
+                self.assertNotIn('ds-test-key', raw_settings)
+                self.assertNotIn('gm-test-key', raw_settings)
+                self.assertEqual(secrets.get_cloud_api_key('deepseek'), 'ds-test-key')
+                self.assertEqual(secrets.get_cloud_api_key('gemini'), 'gm-test-key')
+
+    def test_zero_clutter_router_classification_and_overrides(self):
+        ov1, q1 = parse_route_prefix('! 计算 17 * 23')
+        self.assertEqual((ov1, q1), ('cloud', '计算 17 * 23'))
+        ov2, q2 = parse_route_prefix('@ 什么是 SECI 模型')
+        self.assertEqual((ov2, q2), ('local', '什么是 SECI 模型'))
+
+        base_cfg = {**settings_mod.DEFAULTS, 'cloud_enabled': True, 'cloud_provider': 'gemini'}
+
+        # Strict local mode ALWAYS blocks cloud even on hard calc or manual ! override
+        r_strict = decide_route(
+            {**base_cfg, 'strict_sources': True},
+            '求解 7x - 13 = 36',
+            force_route='cloud',
+            api_key='fake-key',
+        )
+        self.assertEqual(r_strict['target'], 'local')
+
+        # Missing key stays local cleanly
+        self.assertEqual(decide_route(base_cfg, '7x - 13 = 36', api_key='')['target'], 'local')
+
+        # Screenshot OCR-only math escalates to cloud
+        r_ocr = decide_route(base_cfg, '', ocr_text='Solve det([[4,7],[2,6]])', api_key='fake-key')
+        self.assertEqual(r_ocr['target'], 'cloud')
+        self.assertEqual(r_ocr['reason'], 'calc_or_reasoning')
+
+        # Strong local KB concept hit stays local
+        r_kb = decide_route(
+            base_cfg,
+            '什么是 SECI 模型中的外化阶段？',
+            preloaded_hits=[{'id': 'L1', 'title': 'notes'}],
+            has_local_docs=True,
+            api_key='fake-key',
+        )
+        self.assertEqual(r_kb['target'], 'local')
+
+        # KB miss on real non-trivial question escalates to cloud
+        r_miss = decide_route(
+            base_cfg,
+            '解释一下量子纠错中表面码的基本原理',
+            preloaded_hits=[],
+            has_local_docs=True,
+            api_key='fake-key',
+        )
+        self.assertEqual(r_miss['target'], 'cloud')
+        self.assertEqual(r_miss['reason'], 'kb_miss')
+
+        # Greeting does not waste cloud call
+        self.assertEqual(decide_route(base_cfg, '你好', preloaded_hits=[], api_key='fake-key')['target'], 'local')
+        self.assertTrue(is_calculation_or_hard_query('', 'IPv6 2001:0db8::1 subnet /64')[0])
+
+
+class CloudClientAndTutorRoutingTests(unittest.TestCase):
+    def test_gemini_and_deepseek_payloads_and_thought_signature_continuity(self):
+        with self.assertRaises(ValueError):
+            validate_cloud_url('http://api.deepseek.com/v1')
+        self.assertEqual(validate_cloud_url('http://127.0.0.1:9000/v1/'), 'http://127.0.0.1:9000/v1')
+
+        # 1. Gemini medium thinking + multimodal image + thought_signature preservation
+        gm_cfg = {
+            **settings_mod.DEFAULTS,
+            'cloud_enabled': True,
+            'cloud_provider': 'gemini',
+            'cloud_base_url': 'https://generativelanguage.googleapis.com/v1beta/openai',
+            'cloud_model': 'gemini-4-hydrogen',
+            'cloud_thinking_level': 'medium',
+        }
+        gm = CloudClient(gm_cfg, api_key='gm-key')
+        captured_bodies = []
+
+        class FakeStreamResp:
+            def __init__(self, lines):
+                self.status_code = 200
+                self.ok = True
+                self.text = ''
+                self._lines = lines
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def iter_lines(self, chunk_size=1):
+                for ln in self._lines:
+                    yield ln
+
+        sig = 'sig_abc_123'
+        round_calls = [0]
+
+        def fake_post(url, headers=None, json=None, **kw):
+            captured_bodies.append(json)
+            round_calls[0] += 1
+            if round_calls[0] == 1:
+                ev = [
+                    ('data: ' + __import__('json').dumps({
+                        'choices': [{'delta': {
+                            'tool_calls': [{'index': 0, 'id': 'c1', 'function': {'name': 'run_python', 'arguments': '{"code":"print(7)"}'}, 'extra_content': {'google': {'thought_signature': sig}}}]
+                        }}]
+                    })).encode('utf-8'),
+                    b'data: [DONE]',
+                ]
+                return FakeStreamResp(ev)
+            ev = [
+                ('data: ' + __import__('json').dumps({'choices': [{'delta': {'content': 'x = 7'}}]})).encode('utf-8'),
+                b'data: [DONE]',
+            ]
+            return FakeStreamResp(ev)
+
+        gm.session.post = fake_post
+        out1, st1 = gm.stream([{'role': 'user', 'content': 'solve', 'images': ['AAAA']}], lambda _: None, think=True)
+        self.assertEqual(st1['tool_calls'][0]['extra_content']['google']['thought_signature'], sig)
+        self.assertEqual(captured_bodies[0]['extra_body']['google']['thinking_config']['thinking_level'], 'medium')
+        self.assertIsInstance(captured_bodies[0]['messages'][0]['content'], list)
+
+        # Send tool call back -> verify extra_content preserved verbatim
+        gm.stream([
+            {'role': 'user', 'content': 'solve'},
+            {'role': 'assistant', 'content': '', 'tool_calls': st1['tool_calls']},
+            {'role': 'tool', 'name': 'run_python', 'tool_call_id': 'c1', 'content': '7'},
+        ], lambda _: None, think=True)
+        self.assertEqual(captured_bodies[1]['messages'][1]['tool_calls'][0]['extra_content']['google']['thought_signature'], sig)
+
+        # 2. DeepSeek deepseek-flash payload mapping (medium -> high, no temperature)
+        ds_cfg = {
+            **settings_mod.DEFAULTS,
+            'cloud_enabled': True,
+            'cloud_provider': 'deepseek',
+            'cloud_base_url': 'https://api.deepseek.com/v1',
+            'cloud_model': 'deepseek-flash',
+            'cloud_thinking_level': 'medium',
+        }
+        ds = CloudClient(ds_cfg, api_key='ds-key')
+        ds_body = ds._build_body([{'role': 'user', 'content': 'hi'}], think=True)
+        self.assertEqual(ds_body['reasoning_effort'], 'high')
+        self.assertEqual(ds_body['thinking'], {'type': 'enabled'})
+        self.assertNotIn('temperature', ds_body)
+
+    def test_tutor_routes_calc_to_cloud_with_kb_and_falls_back_on_cloud_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with patch.object(lib, 'DATA', tpath), patch.object(paths, 'DATA', tpath):
+                library = lib.Library(tpath / 'library.sqlite3')
+                note = tpath / 'crypto.txt'
+                note.write_text('仿射密码加密公式为 E(x) = (5x + 8) mod 26。', encoding='utf-8')
+
+                class StubOllama:
+                    settings = settings_mod.DEFAULTS
+                    def models(self): return [settings_mod.DEFAULTS['model']]
+                    def embed(self, texts): return np.asarray([[1.0, 0.0] for _ in texts], dtype=np.float32)
+                    def stream(self, messages, on_token, **kw):
+                        ans = '本地兜底结果：198B'
+                        on_token(ans)
+                        return ans, {'tool_calls': []}
+
+                stub_ol = StubOllama()
+                library.import_file(note, 'Crypto', stub_ol)
+                secrets.set_cloud_api_key('fake-cloud-key', 'gemini')
+
+                cfg = {
+                    **settings_mod.DEFAULTS,
+                    'course': 'Crypto',
+                    'cloud_enabled': True,
+                    'cloud_provider': 'gemini',
+                    'cloud_model': 'gemini-4-hydrogen',
+                    'cloud_include_kb': True,
+                }
+                tutor = core.Tutor(cfg, library)
+                tutor.ollama = stub_ol
+
+                seen_prompts = []
+
+                class FakeCloud:
+                    def __init__(self, *a, **kw): pass
+                    def display_label(self): return '云端 Gemini'
+                    def stream(self, messages, on_token, **kw):
+                        seen_prompts.append(messages[-1]['content'])
+                        on_token('计算结果为 18')
+                        return '计算结果为 18', {'tool_calls': [], 'thinking': 'checked'}
+
+                with patch.object(core, 'CloudClient', FakeCloud):
+                    res = tutor.answer('根据课件仿射公式，计算 x=2 时的加密值 E(2)', None, lambda _: None, lambda _: None, mode='chat')
+                self.assertEqual(res['backend'], 'cloud')
+                self.assertEqual(res['backend_label'], '云端 Gemini')
+                self.assertIn('5x + 8', seen_prompts[0])
+                self.assertTrue(any(t['tool'] == 'cloud_route' for t in res['traces']))
+
+                # Cloud runtime failure falls back cleanly to local Ollama
+                class BrokenCloud:
+                    def __init__(self, *a, **kw): pass
+                    def display_label(self): return '云端 Gemini'
+                    def stream(self, *a, **kw): raise RuntimeError('network timeout')
+
+                with patch.object(core, 'CloudClient', BrokenCloud):
+                    res_fb = tutor.answer('计算 6539 转十六进制', None, lambda _: None, lambda _: None, mode='chat')
+                self.assertEqual(res_fb['backend'], 'local')
+                self.assertIn('198B', res_fb['answer'])
+                self.assertTrue(any('自动切换本地模型' in w for w in res_fb['warnings']))
+
+
+class UpdaterAndSettingsUITests(unittest.TestCase):
+    def test_version_compare_and_sha256_verified_download(self):
+        self.assertTrue(updater.is_newer('v0.6.1', '0.6.0'))
+        self.assertFalse(updater.is_newer('v0.6.0', '0.6.0'))
+        self.assertFalse(updater.is_newer('v0.5.9', '0.6.0'))
+
+        payload = b'synthetic-installer-binary-content'
+        good_sha = hashlib.sha256(payload).hexdigest()
+
+        class FakeResp:
+            def __init__(self, raw, text=''):
+                self.headers = {'Content-Length': str(len(raw))}
+                self._raw = raw
+                self.text = text
+                self.ok = True
+
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def raise_for_status(self): pass
+            def iter_content(self, chunk_size=1024):
+                yield self._raw[:10]
+                yield self._raw[10:]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            sums_txt = f'{good_sha}  Chengyan-v0.6.1-setup-x64.exe\n'
+            info = {
+                'tag': 'v0.6.1',
+                'asset_name': 'Chengyan-v0.6.1-setup-x64.exe',
+                'asset_url': 'https://example.invalid/setup.exe',
+                'sha256_url': 'https://example.invalid/SHA256SUMS.txt',
+                'asset_size': len(payload),
+            }
+            with patch.object(updater, 'DATA', tpath), \
+                    patch('linetutor.updater.requests.get', side_effect=[FakeResp(sums_txt.encode(), sums_txt), FakeResp(payload)]):
+                out = updater.download_and_verify_update(info)
+            self.assertEqual(out.read_bytes(), payload)
+
+            bad_sums = ('0' * 64) + '  Chengyan-v0.6.1-setup-x64.exe\n'
+            with patch.object(updater, 'DATA', tpath), \
+                    patch('linetutor.updater.requests.get', side_effect=[FakeResp(bad_sums.encode(), bad_sums), FakeResp(payload)]):
+                with self.assertRaises(RuntimeError):
+                    updater.download_and_verify_update(info)
+
+    def test_settings_dialog_jargon_guard_and_cloud_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with patch.object(paths, 'DATA', tpath):
+                d = SettingsDialog({
+                    **settings_mod.DEFAULTS,
+                    'cloud_enabled': True,
+                    'cloud_provider': 'gemini',
+                    'cloud_thinking_level': 'medium',
+                })
+                labels = ' '.join(w.text() for w in d.findChildren(QLabel))
+                for jargon in ('token', 'Ollama', 'OCR', 'API', '嵌入', '上下文长度'):
+                    self.assertNotIn(jargon, labels)
+                d.cloud_key_edit.setText('temp-ui-key')
+                d.accept()
+                vals = d.values()
+                self.assertTrue(vals['cloud_enabled'])
+                self.assertEqual(vals['cloud_provider'], 'gemini')
+                self.assertEqual(vals['cloud_thinking_level'], 'medium')
+                self.assertEqual(secrets.get_cloud_api_key('gemini'), 'temp-ui-key')
+                d.close()
+
+
+if __name__ == '__main__':
+    unittest.main()
