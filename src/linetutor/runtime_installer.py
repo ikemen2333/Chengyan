@@ -79,7 +79,7 @@ def _ensure_runtime_macos():
     for bin_path in [target / 'ollama', target / 'bin' / 'ollama', *target.rglob('ollama')]:
         if bin_path.is_file():
             os.chmod(bin_path, 0o755)
-    (target / 'release.json').write_text(json.dumps({'version': VERSION, 'platform': 'darwin'}, encoding='utf-8'), encoding='utf-8')
+    (target / 'release.json').write_text(json.dumps({'version': VERSION, 'platform': 'darwin'}), encoding='utf-8')
 
 
 def ensure_runtime():

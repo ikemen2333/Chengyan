@@ -932,6 +932,47 @@ class MiniBarUITests(unittest.TestCase):
         ctx = runtime_installer._ssl_context()
         self.assertIsInstance(ctx, ssl.SSLContext)
 
+    def test_ensure_runtime_macos_extracts_tgz_and_writes_release_json(self):
+        import io
+        import json as _json
+        import tarfile
+        from linetutor import runtime_installer
+
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode='w:gz') as tf:
+            payload = b'#!/bin/sh\necho ollama\n'
+            info = tarfile.TarInfo('ollama')
+            info.size = len(payload)
+            tf.addfile(info, io.BytesIO(payload))
+        tgz_bytes = buf.getvalue()
+
+        class FakeResp:
+            def __init__(self, raw):
+                self.headers = {'Content-Length': str(len(raw))}
+                self._bio = io.BytesIO(raw)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return self._bio.read(n)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = root / 'data'
+            with patch.object(runtime_installer, 'ROOT', root), \
+                    patch.object(runtime_installer, 'DATA', data), \
+                    patch.object(runtime_installer, 'ollama_executable', return_value=root / 'runtime' / 'ollama' / 'ollama'), \
+                    patch('urllib.request.urlopen', return_value=FakeResp(tgz_bytes)):
+                runtime_installer._ensure_runtime_macos()
+            target = root / 'runtime' / 'ollama'
+            self.assertTrue((target / 'ollama').is_file())
+            meta = _json.loads((target / 'release.json').read_text(encoding='utf-8'))
+            self.assertEqual(meta['platform'], 'darwin')
+
 
 if __name__ == '__main__':
     unittest.main()
