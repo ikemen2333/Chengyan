@@ -42,22 +42,37 @@ jobs:
           xattr -cr /tmp/e2e-apps/Chengyan.app
       - name: Run frozen one-click model setup (--download-models qwen3.5:4b)
         run: |
-          set +e
-          LINETUTOR_HOME="$E2E_HOME" /tmp/e2e-apps/Chengyan.app/Contents/MacOS/Chengyan --download-models --model qwen3.5:4b
-          RC=$?
-          set -e
-          echo "download-models exit=$RC"
-          [ -f "$E2E_HOME/data/download-progress.json" ] && cat "$E2E_HOME/data/download-progress.json"
-          if [ "$RC" -ne 0 ]; then
-            for lf in model-worker.log startup.log ollama.stderr.log ollama.stdout.log; do
-              if [ -f "$E2E_HOME/data/$lf" ]; then
-                echo "=== $lf ==="
-                tail -n 60 "$E2E_HOME/data/$lf"
-              fi
-            done
-            echo "::error title=macos download-models failed::exit=$RC"
-            exit "$RC"
-          fi
+          python - <<'PY'
+          import json, os, subprocess, sys
+          from pathlib import Path
+
+          home = Path(os.environ['E2E_HOME'])
+          exe = '/tmp/e2e-apps/Chengyan.app/Contents/MacOS/Chengyan'
+          env = {**os.environ, 'LINETUTOR_HOME': str(home)}
+          rc = -1
+          note = ''
+          try:
+              proc = subprocess.run([exe, '--download-models', '--model', 'qwen3.5:4b'], env=env, timeout=900)
+              rc = proc.returncode
+          except subprocess.TimeoutExpired:
+              note = 'TIMEOUT after 900s'
+              subprocess.run(['pkill', '-f', 'Chengyan'], check=False)
+
+          prog = home / 'data/download-progress.json'
+          prog_txt = prog.read_text(encoding='utf-8', errors='replace') if prog.is_file() else 'MISSING'
+          print('download-progress.json:', prog_txt, flush=True)
+          if rc != 0:
+              parts = [f'exit={rc} {note}'.strip(), f'progress={prog_txt[:220]}']
+              for lf in ('startup.log', 'model-worker.log', 'ollama.stderr.log', 'ollama.stdout.log'):
+                  lp = home / 'data' / lf
+                  if lp.is_file():
+                      tail = ' | '.join(lp.read_text(encoding='utf-8', errors='replace').splitlines()[-12:])
+                      print(f'=== {lf} ===\n' + lp.read_text(encoding='utf-8', errors='replace')[-3000:], flush=True)
+                      parts.append(f'{lf}={tail[:260]}')
+              msg = ' ;; '.join(parts).replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
+              print(f'::error title=macos download-models failed::{msg}', flush=True)
+              sys.exit(rc if rc > 0 else 1)
+          PY
       - name: Run 3 simulated Q&A tests against downloaded Ollama + Qwen3.5-4B
         run: |
           LINETUTOR_HOME="$E2E_HOME" python scripts/e2e_verify_release.py --platform macos --output /tmp/mac-e2e-report.json
@@ -97,7 +112,10 @@ jobs:
             /tmp/mac-chat.log
             /tmp/mac-compact.log
             /tmp/e2e-mac-home/data/download-progress.json
+            /tmp/e2e-mac-home/data/startup.log
+            /tmp/e2e-mac-home/data/model-worker.log
             /tmp/e2e-mac-home/data/ollama.stderr.log
+            /tmp/e2e-mac-home/data/ollama.stdout.log
 
   e2e-windows:
     runs-on: windows-latest
@@ -146,16 +164,36 @@ jobs:
         shell: pwsh
         run: |
           $exe = Join-Path $env:LOCALAPPDATA "Programs\Chengyan\Chengyan.exe"
-          $p = Start-Process -FilePath $exe -ArgumentList "--download-models --model qwen3.5:4b" -Wait -PassThru -NoNewWindow
-          $prog = Join-Path $env:LINETUTOR_HOME "data\download-progress.json"
-          if (Test-Path $prog) { Get-Content $prog -Encoding UTF8 }
-          if ($p.ExitCode -ne 0) {
-            foreach ($lf in @("model-worker.log", "startup.log", "ollama.stderr.log", "ollama.stdout.log")) {
+          $p = Start-Process -FilePath $exe -ArgumentList "--download-models --model qwen3.5:4b" -PassThru -NoNewWindow
+          $timedOut = $false
+          for ($i = 0; $i -lt 15; $i++) {
+            if ($p.WaitForExit(60000)) { break }
+            $prog = Join-Path $env:LINETUTOR_HOME "data\download-progress.json"
+            if (Test-Path $prog) { Write-Output "[$((($i+1)*60))s] $(Get-Content $prog -Raw -Encoding UTF8)" }
+          }
+          if (-not $p.HasExited) {
+            $timedOut = $true
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Get-Process -Name "ollama","ollama_llama_server" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          }
+          $progPath = Join-Path $env:LINETUTOR_HOME "data\download-progress.json"
+          $progTxt = if (Test-Path $progPath) { (Get-Content $progPath -Raw -Encoding UTF8).Trim() } else { "MISSING" }
+          Write-Output "download-progress.json: $progTxt"
+          $rc = if ($timedOut) { 124 } else { $p.ExitCode }
+          if ($rc -ne 0) {
+            $parts = @("exit=$rc timedOut=$timedOut", "progress=$progTxt")
+            foreach ($lf in @("startup.log", "model-worker.log", "ollama.stderr.log", "ollama.stdout.log")) {
               $lp = Join-Path $env:LINETUTOR_HOME "data\$lf"
-              if (Test-Path $lp) { Write-Output "=== $lf ==="; Get-Content $lp -Tail 60 }
+              if (Test-Path $lp) {
+                $tail = (Get-Content $lp -Tail 12 -Encoding UTF8) -join " | "
+                Write-Output "=== $lf ==="
+                Get-Content $lp -Tail 60 -Encoding UTF8
+                $parts += "${lf}=$tail"
+              }
             }
-            Write-Output "::error title=windows download-models failed::exit=$($p.ExitCode)"
-            exit $p.ExitCode
+            $msg = ($parts -join " ;; ") -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A'
+            Write-Output "::error title=windows download-models failed::$msg"
+            exit $rc
           }
       - name: Run 3 simulated Q&A tests against downloaded Ollama + Qwen3.5-4B
         shell: pwsh
@@ -241,4 +279,7 @@ jobs:
             ${{ runner.temp }}/windows-e2e-chat.png
             ${{ runner.temp }}/windows-e2e-compact.png
             ${{ env.LINETUTOR_HOME }}/data/download-progress.json
+            ${{ env.LINETUTOR_HOME }}/data/startup.log
+            ${{ env.LINETUTOR_HOME }}/data/model-worker.log
             ${{ env.LINETUTOR_HOME }}/data/ollama.stderr.log
+            ${{ env.LINETUTOR_HOME }}/data/ollama.stdout.log
