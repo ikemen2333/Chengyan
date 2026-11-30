@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.1 — 2026-11-30
+
+- **Gemini `<thought>` Streaming Fix (`src/linetutor/cloud.py`)**: Safely handle boolean `extra_content.google.thought` SSE markers and split `<thought>...</thought>` spans cleanly across partial chunk boundaries without `TypeError`.
+- **PowerPoint Empty Notes Guard (`src/linetutor/library.py`)**: Guard `notes_slide.notes_text_frame` against `None` when extracting `.pptx` slide notes.
+- **Hybrid Router Word-Boundary Precision (`src/linetutor/router.py`)**: Require word boundaries on English action triggers and numeric/algebraic context on operator checks so conceptual KB lookups containing terms like `encryption`, `recomputes`, or symbolic notation like `h = H(x)` stay local when covered by indexed slides, while actual cipher/base/IP/equation calculations still escalate to cloud.
+
 ## 0.6.0 — 2026-11-30
 
 - **Zero-Clutter Smart Hybrid Cloud Routing (`src/linetutor/router.py`, `src/linetutor/cloud.py`)**: Keep local KB lookups and strict local mode on private Ollama while automatically escalating calculation/math/cipher/code/OCR-screenshot or KB-miss hard queries to **DeepSeek (`deepseek-flash`)**, **Google Gemini (`gemini-4-hydrogen` / `gemini-4-neon`, default `medium` thinking + `thought_signature` tool continuity)**, or any OpenAI-compatible `/v1` endpoint — preserving full local `run_python` sandbox verification and matched KB formulas.

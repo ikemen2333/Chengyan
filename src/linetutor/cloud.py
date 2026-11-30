@@ -78,6 +78,14 @@ def _convert_messages(messages):
     return converted
 
 
+def _trailing_tag_prefix(text, tag):
+    max_k = min(len(text), len(tag) - 1)
+    for k in range(max_k, 0, -1):
+        if text.endswith(tag[:k]):
+            return k
+    return 0
+
+
 class CloudClient:
     def __init__(self, settings=None, api_key=None):
         self.settings = settings or load_settings()
@@ -188,6 +196,27 @@ class CloudClient:
         loop_stopped = False
         think_chunks = 0
         out_chunks = 0
+        in_thought = False
+        pending = ''
+
+        def _emit_think(text):
+            nonlocal first, think_chunks
+            if not text:
+                return
+            first = first or time.perf_counter()
+            thinking_parts.append(text)
+            if on_think:
+                on_think(text)
+            think_chunks += 1
+
+        def _emit_answer(text):
+            nonlocal first, out_chunks
+            if not text:
+                return
+            first = first or time.perf_counter()
+            output.append(text)
+            on_token(text)
+            out_chunks += 1
 
         with self.session.post(
             self.base + '/chat/completions',
@@ -218,20 +247,50 @@ class CloudClient:
                 finish_reason = choices[0].get('finish_reason') or finish_reason
 
                 extra_google = (delta.get('extra_content') or {}).get('google') or {}
-                reasoning = delta.get('reasoning_content') or delta.get('reasoning') or extra_google.get('thought') or ''
+                google_thought = extra_google.get('thought')
+                reasoning = ''
+                for cand in (delta.get('reasoning_content'), delta.get('reasoning'), google_thought):
+                    if isinstance(cand, str) and cand:
+                        reasoning = cand
+                        break
                 if reasoning:
-                    first = first or time.perf_counter()
-                    thinking_parts.append(reasoning)
-                    if on_think:
-                        on_think(reasoning)
-                    think_chunks += 1
+                    _emit_think(reasoning)
 
-                token = delta.get('content') or ''
-                if token:
-                    first = first or time.perf_counter()
-                    output.append(token)
-                    on_token(token)
-                    out_chunks += 1
+                token = delta.get('content')
+                if isinstance(token, str) and token:
+                    buf = pending + token
+                    pending = ''
+                    while buf:
+                        if not in_thought:
+                            idx = buf.find('<thought>')
+                            if idx != -1:
+                                if idx > 0:
+                                    (_emit_think if google_thought is True else _emit_answer)(buf[:idx])
+                                in_thought = True
+                                buf = buf[idx + 9:]
+                            else:
+                                keep = _trailing_tag_prefix(buf, '<thought>')
+                                head = buf[:len(buf) - keep] if keep else buf
+                                if head:
+                                    (_emit_think if google_thought is True else _emit_answer)(head)
+                                pending = buf[len(buf) - keep:] if keep else ''
+                                break
+                        else:
+                            idx = buf.find('</thought>')
+                            if idx != -1:
+                                if idx > 0:
+                                    _emit_think(buf[:idx])
+                                in_thought = False
+                                buf = buf[idx + 10:]
+                                if not output:
+                                    buf = buf.lstrip('\r\n')
+                            else:
+                                keep = _trailing_tag_prefix(buf, '</thought>')
+                                head = buf[:len(buf) - keep] if keep else buf
+                                if head:
+                                    _emit_think(head)
+                                pending = buf[len(buf) - keep:] if keep else ''
+                                break
 
                 for tc_delta in delta.get('tool_calls') or []:
                     idx = tc_delta.get('index', 0)
@@ -258,6 +317,10 @@ class CloudClient:
                     if not output and think_chunks >= 32 and think_chunks % 8 == 0 and _has_repetition_loop(''.join(thinking_parts[-120:])):
                         loop_stopped = True
                         break
+
+        if pending:
+            (_emit_think if in_thought else _emit_answer)(pending)
+            pending = ''
 
         checked(cancel)
         tool_calls = []

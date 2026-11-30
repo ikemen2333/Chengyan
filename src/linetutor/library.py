@@ -202,7 +202,9 @@ def extract_pages(path, progress=lambda _: None, cancel=None):
 
             read_shapes(slide.shapes)
             if slide.has_notes_slide:
-                pieces.append(slide.notes_slide.notes_text_frame.text)
+                ntf = getattr(slide.notes_slide, 'notes_text_frame', None)
+                if ntf is not None and ntf.text:
+                    pieces.append(ntf.text)
             text = '\n'.join(pieces)
             if len(re.sub(r'\s', '', text)) < 160 and image_blobs:
                 for blob in image_blobs[:4]:

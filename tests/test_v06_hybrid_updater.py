@@ -85,6 +85,46 @@ class HybridRouterAndSecretsTests(unittest.TestCase):
         self.assertEqual(decide_route(base_cfg, '你好', preloaded_hits=[], api_key='fake-key')['target'], 'local')
         self.assertTrue(is_calculation_or_hard_query('', 'IPv6 2001:0db8::1 subnet /64')[0])
 
+        # Conceptual questions containing 'encryption', 'recomputes', or 'h = H(x)' stay local on KB hit
+        for concept_q in (
+            'Explain encryption and tunnelling for evading detection.',
+            'An attacker recomputes the hash; explain why the check passes.',
+            'A hash function is written as h = H(x). List its properties.',
+        ):
+            r_concept = decide_route(
+                base_cfg,
+                concept_q,
+                preloaded_hits=[{'id': 'L1', 'title': 'slides'}],
+                has_local_docs=True,
+                api_key='fake-key',
+            )
+            self.assertEqual(r_concept['target'], 'local', f'Expected local for {concept_q!r}')
+
+        # Genuine calculation, cipher, and IP conversion queries escalate to cloud
+        for calc_q in (
+            'Encrypt the plaintext "SEND HELP AT MIDNIGHT" using a transposition cipher.',
+            'Convert the IPv4 address 192.168.10.5 to binary.',
+            'Expand the abbreviated IPv6 address 2001:db8::1.',
+            'Solve for x: 7x - 13 = 36',
+            '计算 x=2 时的加密值 E(2)',
+        ):
+            self.assertTrue(is_calculation_or_hard_query(calc_q)[0], f'Expected calc for {calc_q!r}')
+
+    def test_extract_pages_pptx_handles_none_notes_text_frame(self):
+        from types import SimpleNamespace
+        slide = SimpleNamespace(
+            shapes=[SimpleNamespace(shape_type=1, has_table=False, has_text_frame=True, text='Slide title')],
+            has_notes_slide=True,
+            notes_slide=SimpleNamespace(notes_text_frame=None),
+        )
+        fake_prs = SimpleNamespace(slides=[slide])
+        with tempfile.TemporaryDirectory() as tmp:
+            pptx_path = Path(tmp) / 'empty_notes.pptx'
+            pptx_path.write_bytes(b'placeholder')
+            with patch('pptx.Presentation', return_value=fake_prs):
+                pages = list(lib.extract_pages(pptx_path))
+        self.assertEqual(pages, [(1, 'Slide title')])
+
 
 class CloudClientAndTutorRoutingTests(unittest.TestCase):
     def test_gemini_and_deepseek_payloads_and_thought_signature_continuity(self):
@@ -156,6 +196,27 @@ class CloudClientAndTutorRoutingTests(unittest.TestCase):
             {'role': 'tool', 'name': 'run_python', 'tool_call_id': 'c1', 'content': '7'},
         ], lambda _: None, think=True)
         self.assertEqual(captured_bodies[1]['messages'][1]['tool_calls'][0]['extra_content']['google']['thought_signature'], sig)
+
+        # 2.5 Gemini boolean extra_content.google.thought + split <thought>...</thought> tags
+        thought_events = [
+            ('data: ' + json.dumps({'choices': [{'delta': {'content': '<thou', 'extra_content': {'google': {'thought': True}}}}]})).encode('utf-8'),
+            ('data: ' + json.dumps({'choices': [{'delta': {'content': 'ght>Step 1', 'extra_content': {'google': {'thought': True}}}}]})).encode('utf-8'),
+            ('data: ' + json.dumps({'choices': [{'delta': {'content': ' check</thou'}}]})).encode('utf-8'),
+            ('data: ' + json.dumps({'choices': [{'delta': {'content': 'ght>\n\nFinal answer: 42'}}]})).encode('utf-8'),
+            b'data: [DONE]',
+        ]
+        gm.session.post = lambda *a, **kw: FakeStreamResp(thought_events)
+        seen_toks, seen_thinks = [], []
+        out_th, st_th = gm.stream(
+            [{'role': 'user', 'content': 'q'}],
+            seen_toks.append,
+            think=True,
+            on_think=seen_thinks.append,
+        )
+        self.assertEqual(out_th, 'Final answer: 42')
+        self.assertEqual(''.join(seen_toks), 'Final answer: 42')
+        self.assertEqual(st_th['thinking'], 'Step 1 check')
+        self.assertEqual(''.join(seen_thinks), 'Step 1 check')
 
         # 2. DeepSeek deepseek-flash payload mapping (medium -> high, no temperature)
         ds_cfg = {
