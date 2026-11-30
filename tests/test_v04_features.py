@@ -685,10 +685,14 @@ class MiniBarUITests(unittest.TestCase):
         pid_file.write_text('999999', encoding='ascii')
         with patch.object(service, 'DATA', Path(self.temp.name)), \
                 patch.object(service, 'available', return_value=None), \
-                patch('linetutor.service.subprocess.run') as run_mock:
+                patch('linetutor.service.subprocess.run') as run_mock, \
+                patch('linetutor.service.os.kill') as kill_mock:
             service.stop_service()
         self.assertFalse(pid_file.exists())
-        self.assertTrue(any('taskkill' in str(c.args[0]) for c in run_mock.call_args_list))
+        if sys.platform == 'win32':
+            self.assertTrue(any('taskkill' in str(c.args[0]) for c in run_mock.call_args_list))
+        else:
+            kill_mock.assert_called_with(999999, 15)
 
     def test_modern_combobox_api_and_popup(self):
         combo = ModernComboBox()
