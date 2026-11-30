@@ -137,7 +137,7 @@ def main():
             'ok': q1_ok,
             'seconds': dt1,
             'answer': ans1,
-            'references': [r.get('name', '') for r in res1.get('references', [])],
+            'references': [r.get('source') or r.get('title') or r.get('name', '') for r in res1.get('references', [])],
             'confidence': res1.get('confidence', ''),
         }
         _emit('notice', f'{args.platform} Q1 (KB RAG, {dt1}s)', f"ok={q1_ok} | refs={results['checks']['q1_kb_rag']['references']} | ans={ans1[:220]}")

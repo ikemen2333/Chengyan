@@ -202,70 +202,77 @@ jobs:
       - name: Launch installed frozen Windows GUI in chat & compact single-line modes + screenshot
         shell: pwsh
         run: |
-          $exe = Join-Path $env:LOCALAPPDATA "Programs\Chengyan\Chengyan.exe"
-          $settingsPath = Join-Path $env:LINETUTOR_HOME "data\settings.json"
-          python -c "import os,json; p=r'$settingsPath'; d=json.loads(open(p,encoding='utf-8').read()) if os.path.isfile(p) else {}; d['view_mode']='chat'; d['model']='qwen3.5:4b'; open(p,'w',encoding='utf-8').write(json.dumps(d,ensure_ascii=False,indent=2))"
+          try {
+            $exe = Join-Path $env:LOCALAPPDATA "Programs\Chengyan\Chengyan.exe"
+            $settingsPath = Join-Path $env:LINETUTOR_HOME "data\settings.json"
+            python -c "import os,json; p=r'$settingsPath'; d=json.loads(open(p,encoding='utf-8').read()) if os.path.isfile(p) else {}; d['view_mode']='chat'; d['model']='qwen3.5:4b'; open(p,'w',encoding='utf-8').write(json.dumps(d,ensure_ascii=False,indent=2))"
 
-          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-          Add-Type -TypeDefinition '
-          using System;
-          using System.Collections.Generic;
-          using System.Runtime.InteropServices;
-          using System.Text;
-          public static class E2EWin {
-            public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-            [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
-            [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
-            [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
-            [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
-            [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
-            [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
-            [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
-            public static IntPtr FindVisible(uint targetPid, out int w, out int h) {
-              IntPtr best = IntPtr.Zero; int bestArea = 0; w = 0; h = 0;
-              EnumWindows((hwnd, lp) => {
-                uint pid; GetWindowThreadProcessId(hwnd, out pid);
-                if (pid == targetPid && IsWindowVisible(hwnd)) {
-                  RECT r; GetWindowRect(hwnd, out r);
-                  int rw = r.Right - r.Left, rh = r.Bottom - r.Top;
-                  if (rw > 200 && rh >= 30 && (rw * rh) > bestArea) {
-                    bestArea = rw * rh; best = hwnd; w = rw; h = rh;
+            Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+            Add-Type -TypeDefinition '
+            using System;
+            using System.Collections.Generic;
+            using System.Runtime.InteropServices;
+            using System.Text;
+            public static class E2EWin {
+              public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+              [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+              [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+              [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+              [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder sb, int max);
+              [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+              [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
+              public static IntPtr FindVisible(uint targetPid, out int w, out int h) {
+                IntPtr best = IntPtr.Zero; int bestArea = 0; int bestW = 0; int bestH = 0;
+                EnumWindows((hwnd, lp) => {
+                  uint pid; GetWindowThreadProcessId(hwnd, out pid);
+                  if (pid == targetPid && IsWindowVisible(hwnd)) {
+                    RECT r; GetWindowRect(hwnd, out r);
+                    int rw = r.Right - r.Left, rh = r.Bottom - r.Top;
+                    if (rw > 200 && rh >= 30 && (rw * rh) > bestArea) {
+                      bestArea = rw * rh; best = hwnd; bestW = rw; bestH = rh;
+                    }
                   }
-                }
-                return true;
-              }, IntPtr.Zero);
-              return best;
+                  return true;
+                }, IntPtr.Zero);
+                w = bestW; h = bestH;
+                return best;
+              }
             }
-          }
-          '
-          function Test-Mode($argList, $shotName) {
-            Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
-            $proc = if ($argList) { Start-Process -FilePath $exe -ArgumentList $argList -PassThru } else { Start-Process -FilePath $exe -PassThru }
-            try {
-              Start-Sleep -Seconds 7
-              $live = Get-Process -Id $proc.Id -ErrorAction Stop
-              if ($live.HasExited) { throw "Chengyan.exe exited prematurely" }
-              $sLog = Join-Path $env:LINETUTOR_HOME "data\startup.log"
-              if (Test-Path $sLog) { Get-Content $sLog; throw "startup.log exists!" }
-              $w = 0; $h = 0
-              $hwnd = [E2EWin]::FindVisible([uint32]$proc.Id, [ref]$w, [ref]$h)
-              if ($hwnd -eq [IntPtr]::Zero) { throw "No visible window found for mode '$argList'" }
-              $bmp = New-Object System.Drawing.Bitmap $w, $h
-              $g = [System.Drawing.Graphics]::FromImage($bmp)
-              $hdc = $g.GetHdc()
-              [E2EWin]::PrintWindow($hwnd, $hdc, 2) | Out-Null
-              $g.ReleaseHdc($hdc); $g.Dispose()
-              $outShot = Join-Path $env:RUNNER_TEMP $shotName
-              $bmp.Save($outShot, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
-              Write-Output "Verified GUI ($shotName): HWND=$hwnd size=${w}x${h} bytes=$((Get-Item $outShot).Length)"
-            } finally {
-              Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
-              Start-Sleep -Milliseconds 800
+            '
+            function Test-Mode($argList, $shotName) {
+              Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+              $proc = if ($argList) { Start-Process -FilePath $exe -ArgumentList $argList -PassThru } else { Start-Process -FilePath $exe -PassThru }
+              try {
+                Start-Sleep -Seconds 7
+                $live = Get-Process -Id $proc.Id -ErrorAction Stop
+                if ($live.HasExited) { throw "Chengyan.exe exited prematurely" }
+                $sLog = Join-Path $env:LINETUTOR_HOME "data\startup.log"
+                if (Test-Path $sLog) { Get-Content $sLog; throw "startup.log exists!" }
+                $w = 0; $h = 0
+                $hwnd = [E2EWin]::FindVisible([uint32]$proc.Id, [ref]$w, [ref]$h)
+                if ($hwnd -eq [IntPtr]::Zero) { throw "No visible window found for mode '$argList'" }
+                $bmp = New-Object System.Drawing.Bitmap $w, $h
+                $g = [System.Drawing.Graphics]::FromImage($bmp)
+                $hdc = $g.GetHdc()
+                [E2EWin]::PrintWindow($hwnd, $hdc, 2) | Out-Null
+                $g.ReleaseHdc($hdc); $g.Dispose()
+                $outShot = Join-Path $env:RUNNER_TEMP $shotName
+                $bmp.Save($outShot, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+                Write-Output "Verified GUI ($shotName): HWND=$hwnd size=${w}x${h} bytes=$((Get-Item $outShot).Length)"
+              } finally {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Milliseconds 800
+              }
             }
+            Test-Mode "" "windows-e2e-chat.png"
+            Test-Mode "--compact" "windows-e2e-compact.png"
+            Write-Output "::notice title=windows GUI Chat & Compact::Both installed frozen GUI modes launched cleanly with visible HWNDs and 0 startup.log errors"
+          } catch {
+            $errMsg = $_.Exception.Message -replace '%','%25' -replace "`r",'%0D' -replace "`n",'%0A'
+            Write-Output "::error title=windows GUI check failed::$errMsg"
+            throw
           }
-          Test-Mode "" "windows-e2e-chat.png"
-          Test-Mode "--compact" "windows-e2e-compact.png"
-          Write-Output "::notice title=windows GUI Chat & Compact::Both installed frozen GUI modes launched cleanly with visible HWNDs and 0 startup.log errors"
       - name: Verify clean service shutdown
         shell: pwsh
         run: |
