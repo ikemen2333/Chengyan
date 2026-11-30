@@ -101,27 +101,27 @@ jobs:
       - name: Verify clean service shutdown
         run: |
           LINETUTOR_HOME="$E2E_HOME" python -c "from linetutor.service import stop_service, available; stop_service(); assert available() is None, 'Ollama still running!'"
+      - name: Stage macOS E2E evidence artifacts
+        if: always()
+        run: |
+          mkdir -p "${{ github.workspace }}/e2e-evidence"
+          for f in /tmp/mac-e2e-report.json /tmp/macos-e2e-chat.png /tmp/macos-e2e-compact.png /tmp/mac-chat.log /tmp/mac-compact.log \
+                   "$E2E_HOME/data/download-progress.json" "$E2E_HOME/data/startup.log" "$E2E_HOME/data/model-worker.log" \
+                   "$E2E_HOME/data/ollama.stderr.log" "$E2E_HOME/data/ollama.stdout.log"; do
+            [ -f "$f" ] && cp "$f" "${{ github.workspace }}/e2e-evidence/" || true
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: macos-e2e-evidence
-          path: |
-            /tmp/mac-e2e-report.json
-            /tmp/macos-e2e-chat.png
-            /tmp/macos-e2e-compact.png
-            /tmp/mac-chat.log
-            /tmp/mac-compact.log
-            /tmp/e2e-mac-home/data/download-progress.json
-            /tmp/e2e-mac-home/data/startup.log
-            /tmp/e2e-mac-home/data/model-worker.log
-            /tmp/e2e-mac-home/data/ollama.stderr.log
-            /tmp/e2e-mac-home/data/ollama.stdout.log
+          path: e2e-evidence
 
   e2e-windows:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
       TAG: ${{ inputs.release_tag || 'v0.5.0' }}
+      PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4
         with:
@@ -270,16 +270,27 @@ jobs:
         shell: pwsh
         run: |
           python -c "from linetutor.service import stop_service, available; stop_service(); assert available() is None, 'Ollama still running!'"
+      - name: Stage Windows E2E evidence artifacts
+        if: always()
+        shell: pwsh
+        run: |
+          $stage = Join-Path $env:GITHUB_WORKSPACE "e2e-evidence"
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          $candidates = @(
+            (Join-Path $env:RUNNER_TEMP "win-e2e-report.json"),
+            (Join-Path $env:RUNNER_TEMP "windows-e2e-chat.png"),
+            (Join-Path $env:RUNNER_TEMP "windows-e2e-compact.png")
+          )
+          if ($env:LINETUTOR_HOME) {
+            foreach ($lf in @("download-progress.json", "startup.log", "model-worker.log", "ollama.stderr.log", "ollama.stdout.log")) {
+              $candidates += (Join-Path $env:LINETUTOR_HOME "data\$lf")
+            }
+          }
+          foreach ($f in $candidates) {
+            if ($f -and (Test-Path $f)) { Copy-Item $f -Destination $stage -Force }
+          }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-e2e-evidence
-          path: |
-            ${{ runner.temp }}/win-e2e-report.json
-            ${{ runner.temp }}/windows-e2e-chat.png
-            ${{ runner.temp }}/windows-e2e-compact.png
-            ${{ env.LINETUTOR_HOME }}/data/download-progress.json
-            ${{ env.LINETUTOR_HOME }}/data/startup.log
-            ${{ env.LINETUTOR_HOME }}/data/model-worker.log
-            ${{ env.LINETUTOR_HOME }}/data/ollama.stderr.log
-            ${{ env.LINETUTOR_HOME }}/data/ollama.stdout.log
+          path: e2e-evidence
