@@ -1,0 +1,85 @@
+name: Build & Publish Release
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m unittest discover -s tests -v
+      - run: python scripts/build_windows.py
+      - name: Restore generated icon before clean source snapshot
+        run: git checkout -- assets/Chengyan.ico 2>$null; exit 0
+      - run: python scripts/package_release.py --output releases/out
+      - name: Install Inno Setup if missing
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -and -not (Test-Path "C:\Program Files (x86)\Inno Setup 7\ISCC.exe")) {
+            choco install innosetup -y
+          }
+      - run: python scripts/build_installer.py --output releases/out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release
+          path: |
+            releases/out/Chengyan-v*-setup-x64.exe
+            releases/out/Chengyan-v*-windows-x64.zip
+            releases/out/Chengyan-v*-source.zip
+
+  build-macos:
+    runs-on: macos-latest
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: python -m pip install -e ".[dev]"
+      - run: python -m unittest discover -s tests -v
+      - run: python scripts/build_macos.py --output releases/out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          path: releases/out/Chengyan-v*-macos-*.dmg
+
+  publish-release:
+    needs: [build-windows, build-macos]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Compute combined SHA256SUMS.txt
+        working-directory: artifacts
+        run: |
+          rm -f SHA256SUMS.txt
+          sha256sum Chengyan-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            artifacts/Chengyan-*
+            artifacts/SHA256SUMS.txt

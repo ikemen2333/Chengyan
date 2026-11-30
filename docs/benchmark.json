@@ -1,0 +1,142 @@
+{
+  "date": "2026-11-02",
+  "model": "qwen3.5:9b-q4_K_M",
+  "context": 4096,
+  "notes": "Small smoke-test set; not a course accuracy estimate. Confidence is uncalibrated.",
+  "runs": [
+    {
+      "cache": "f16",
+      "warmup_seconds": 15.433,
+      "tests": [
+        {
+          "name": "text_choice",
+          "answer": "B",
+          "correct": true,
+          "total_seconds": 1.089,
+          "first_token_seconds": 0.258,
+          "tokens_per_second": 43.3,
+          "output_tokens": 36,
+          "prompt_seconds": 0.205,
+          "truncated": false,
+          "ocr_seconds": 0.0,
+          "retrieval_seconds": 0.0,
+          "recognition_route": "text",
+          "pipeline_seconds": 1.104
+        },
+        {
+          "name": "text_fill",
+          "answer": "5",
+          "correct": true,
+          "total_seconds": 1.054,
+          "first_token_seconds": 0.207,
+          "tokens_per_second": 42.5,
+          "output_tokens": 36,
+          "prompt_seconds": 0.198,
+          "truncated": false,
+          "ocr_seconds": 0.0,
+          "retrieval_seconds": 0.0,
+          "recognition_route": "text",
+          "pipeline_seconds": 1.066
+        },
+        {
+          "name": "vision_choice",
+          "answer": "B",
+          "correct": true,
+          "total_seconds": 1.265,
+          "first_token_seconds": 0.465,
+          "tokens_per_second": 45.0,
+          "output_tokens": 36,
+          "prompt_seconds": 0.451,
+          "truncated": false,
+          "ocr_seconds": 0.0,
+          "retrieval_seconds": 0.0,
+          "recognition_route": "native_vision",
+          "pipeline_seconds": 1.274
+        },
+        {
+          "name": "essay",
+          "answer": "测试只能证明存在错误，无法证明不存在。因为测试用例有限，程序状态空间无限，未覆盖的路径可能隐藏缺陷。测试是概率性验证，非数学证明，故不能保证程序绝对无误。",
+          "correct": null,
+          "total_seconds": 2.136,
+          "first_token_seconds": 0.311,
+          "tokens_per_second": 44.4,
+          "output_tokens": 81,
+          "prompt_seconds": 0.233,
+          "truncated": false,
+          "ocr_seconds": 0.0,
+          "retrieval_seconds": 0.0,
+          "recognition_route": "text",
+          "pipeline_seconds": 2.146
+        }
+      ],
+      "gpu": "6402 MiB, 1498 MiB"
+    },
+    {
+      "cache": "q8_0",
+      "warmup_seconds": 15.539,
+      "tests": [
+        {
+          "name": "text_choice",
+          "answer": "B",
+          "correct": true,
+          "total_seconds": 1.521,
+          "first_token_seconds": 0.283,
+          "tokens_per_second": 29.1,
+          "output_tokens": 36,
+          "prompt_seconds": 0.231,
+          "truncated": false,
+          "ocr_seconds": 0.0,
+          "retrieval_seconds": 0.0,
+          "recognition_route": "text",
+          "pipeline_seconds": 1.534
+        },
+        {
+          "name": "text_fill",
+          "answer": "5",
+          "correct": true,
+          "total_seconds": 1.08,
+          "first_token_seconds": 0.228,
+          "tokens_per_second": 42.2,
+          "output_tokens": 36,
+          "prompt_seconds": 0.22,
+          "truncated": false,
+          "ocr_seconds": 0.0,
+          "retrieval_seconds": 0.0,
+          "recognition_route": "text",
+          "pipeline_seconds": 1.092
+        },
+        {
+          "name": "vision_choice",
+          "answer": "B",
+          "correct": true,
+          "total_seconds": 1.278,
+          "first_token_seconds": 0.494,
+          "tokens_per_second": 45.9,
+          "output_tokens": 36,
+          "prompt_seconds": 0.48,
+          "truncated": false,
+          "ocr_seconds": 0.0,
+          "retrieval_seconds": 0.0,
+          "recognition_route": "native_vision",
+          "pipeline_seconds": 1.29
+        },
+        {
+          "name": "essay",
+          "answer": "测试只能证明存在错误，无法证明不存在。因为测试用例有限，程序状态空间无限，未覆盖的路径可能隐藏缺陷。测试是概率性验证，非数学证明，故不能保证程序绝对无误。",
+          "correct": null,
+          "total_seconds": 2.127,
+          "first_token_seconds": 0.308,
+          "tokens_per_second": 44.5,
+          "output_tokens": 81,
+          "prompt_seconds": 0.237,
+          "truncated": false,
+          "ocr_seconds": 0.0,
+          "retrieval_seconds": 0.0,
+          "recognition_route": "text",
+          "pipeline_seconds": 2.136
+        }
+      ],
+      "gpu": "6342 MiB, 1558 MiB"
+    }
+  ]
+}

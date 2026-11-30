@@ -1,0 +1,6 @@
+{
+  "cold_warmup_seconds": 2.515,
+  "new_image_after_warmup_seconds": 2.945,
+  "cached_same_image_seconds": 4e-05,
+  "note": "Synthetic English text, CPU OCR; not a complex-math benchmark."
+}

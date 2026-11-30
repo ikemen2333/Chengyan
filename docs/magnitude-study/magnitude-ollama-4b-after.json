@@ -1,0 +1,202 @@
+{
+  "engine": "ollama",
+  "model": "qwen3.5:4b-q4_K_M",
+  "context": 4096,
+  "thinking": false,
+  "date": "2026-11-02",
+  "note": "Synthetic smoke test, no accuracy inference. Same target tensors; Magnitude context metadata copy. Engine-default KV codecs differ.",
+  "runs": [
+    {
+      "case": "choice",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.93,
+      "first_token_seconds": 0.292,
+      "first_answer_seconds": 0.595,
+      "completion_tokens": 36,
+      "observed_decode_tps": 56.3,
+      "usage": {
+        "completion_tokens": 36
+      },
+      "ollama_eval_tps": 56.5,
+      "repeat": 1
+    },
+    {
+      "case": "fill",
+      "answer": "5",
+      "kind": "fill",
+      "correct": true,
+      "total_seconds": 0.861,
+      "first_token_seconds": 0.225,
+      "first_answer_seconds": 0.539,
+      "completion_tokens": 36,
+      "observed_decode_tps": 56.5,
+      "usage": {
+        "completion_tokens": 36
+      },
+      "ollama_eval_tps": 56.5,
+      "repeat": 1
+    },
+    {
+      "case": "vision",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 1.027,
+      "first_token_seconds": 0.427,
+      "first_answer_seconds": 0.71,
+      "completion_tokens": 36,
+      "observed_decode_tps": 59.9,
+      "usage": {
+        "completion_tokens": 36
+      },
+      "ollama_eval_tps": 59.9,
+      "repeat": 1
+    },
+    {
+      "case": "essay",
+      "answer": "测试只能验证程序在特定输入下的行为是否符合预期，无法覆盖所有可能的输入组合和边界情况。程序中存在未触及的代码路径、逻辑漏洞或并发问题，测试难以发现。此外，测试无法证明程序在运行期间不会出现内存泄漏、资源耗尽或外部依赖失效等动态问题。因此，测试是验证有效性的手段，而非证明无错误的绝对依据。",
+      "kind": "essay",
+      "correct": null,
+      "total_seconds": 2.042,
+      "first_token_seconds": 0.203,
+      "first_answer_seconds": 0.487,
+      "completion_tokens": 113,
+      "observed_decode_tps": 61.5,
+      "usage": {
+        "completion_tokens": 113
+      },
+      "ollama_eval_tps": 61.5,
+      "repeat": 1
+    },
+    {
+      "case": "choice",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.815,
+      "first_token_seconds": 0.206,
+      "first_answer_seconds": 0.498,
+      "completion_tokens": 36,
+      "observed_decode_tps": 59.0,
+      "usage": {
+        "completion_tokens": 36
+      },
+      "ollama_eval_tps": 59.1,
+      "repeat": 2
+    },
+    {
+      "case": "fill",
+      "answer": "5",
+      "kind": "fill",
+      "correct": true,
+      "total_seconds": 0.87,
+      "first_token_seconds": 0.208,
+      "first_answer_seconds": 0.547,
+      "completion_tokens": 36,
+      "observed_decode_tps": 54.3,
+      "usage": {
+        "completion_tokens": 36
+      },
+      "ollama_eval_tps": 54.4,
+      "repeat": 2
+    },
+    {
+      "case": "vision",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 1.012,
+      "first_token_seconds": 0.419,
+      "first_answer_seconds": 0.733,
+      "completion_tokens": 36,
+      "observed_decode_tps": 60.4,
+      "usage": {
+        "completion_tokens": 36
+      },
+      "ollama_eval_tps": 60.7,
+      "repeat": 2
+    },
+    {
+      "case": "essay",
+      "answer": "测试只能验证程序在特定输入下的行为是否符合预期，无法覆盖所有可能的输入组合和边界情况。程序中存在未触及的代码路径、逻辑漏洞或并发问题，测试难以发现。此外，测试无法证明程序在运行期间不会出现内存泄漏、资源耗尽或外部依赖失效等动态问题。因此，测试是验证有效性的手段，而非证明无错误的绝对依据。",
+      "kind": "essay",
+      "correct": null,
+      "total_seconds": 1.95,
+      "first_token_seconds": 0.146,
+      "first_answer_seconds": 0.423,
+      "completion_tokens": 113,
+      "observed_decode_tps": 62.6,
+      "usage": {
+        "completion_tokens": 113
+      },
+      "ollama_eval_tps": 62.6,
+      "repeat": 2
+    },
+    {
+      "case": "choice",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.765,
+      "first_token_seconds": 0.194,
+      "first_answer_seconds": 0.462,
+      "completion_tokens": 36,
+      "observed_decode_tps": 63.1,
+      "usage": {
+        "completion_tokens": 36
+      },
+      "ollama_eval_tps": 63.1,
+      "repeat": 3
+    },
+    {
+      "case": "fill",
+      "answer": "5",
+      "kind": "fill",
+      "correct": true,
+      "total_seconds": 0.814,
+      "first_token_seconds": 0.188,
+      "first_answer_seconds": 0.513,
+      "completion_tokens": 36,
+      "observed_decode_tps": 57.4,
+      "usage": {
+        "completion_tokens": 36
+      },
+      "ollama_eval_tps": 57.6,
+      "repeat": 3
+    },
+    {
+      "case": "vision",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.988,
+      "first_token_seconds": 0.401,
+      "first_answer_seconds": 0.675,
+      "completion_tokens": 36,
+      "observed_decode_tps": 61.3,
+      "usage": {
+        "completion_tokens": 36
+      },
+      "ollama_eval_tps": 61.4,
+      "repeat": 3
+    },
+    {
+      "case": "essay",
+      "answer": "测试只能验证程序在特定输入下的行为是否符合预期，无法覆盖所有可能的输入组合和边界情况。程序中存在未触及的代码路径、逻辑漏洞或并发问题，测试难以发现。此外，测试无法证明程序在运行期间不会出现内存泄漏、资源耗尽或外部依赖失效等动态问题。因此，测试是验证有效性的手段，而非证明无错误的绝对依据。",
+      "kind": "essay",
+      "correct": null,
+      "total_seconds": 2.029,
+      "first_token_seconds": 0.19,
+      "first_answer_seconds": 0.472,
+      "completion_tokens": 113,
+      "observed_decode_tps": 61.4,
+      "usage": {
+        "completion_tokens": 113
+      },
+      "ollama_eval_tps": 61.4,
+      "repeat": 3
+    }
+  ]
+}

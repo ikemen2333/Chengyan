@@ -1,0 +1,9 @@
+{
+  "original_context": 262144,
+  "declared_context": 4096,
+  "changed_metadata_key": "qwen35.context_length",
+  "tensor_sha256": "b2b038145400ea2a11112c0bca6248be99884b19f109b546aff54d6f1300f7c5",
+  "tensor_bytes_identical": true,
+  "original_files_modified": false,
+  "projector_bytes_identical": true
+}

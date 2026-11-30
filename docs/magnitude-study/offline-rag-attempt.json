@@ -1,0 +1,11 @@
+{
+  "passed": false,
+  "date": "2026-11-02",
+  "stage": "model loading / program preparation",
+  "http_status": 409,
+  "error_code": "memory_shortage",
+  "memory_domain": "HostRam",
+  "free_physical_memory_kib_after_unloading_embedding": 2778360,
+  "method": "Service launched with unreachable HTTP(S) proxy and HF_HUB_OFFLINE; local health was ready. Not a system-level network disconnect.",
+  "conclusion": "Inconclusive for offline RAG because of host-memory pressure; not a passing test."
+}

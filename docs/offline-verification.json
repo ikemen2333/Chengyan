@@ -1,0 +1,54 @@
+{
+  "date": "2026-11-02",
+  "guard": "test-process socket.connect; loopback only",
+  "scope": "Not an OS firewall test; model service is a separate local process.",
+  "tests": [
+    {
+      "name": "text",
+      "answer": "42",
+      "sources": 0,
+      "total_seconds": 1.552,
+      "first_token_seconds": 0.283,
+      "tokens_per_second": 29.1,
+      "output_tokens": 37,
+      "prompt_seconds": 0.224,
+      "truncated": false,
+      "ocr_seconds": 0.0,
+      "retrieval_seconds": 0.0,
+      "recognition_route": "text",
+      "pipeline_seconds": 1.566
+    },
+    {
+      "name": "direct_vision",
+      "answer": "B",
+      "sources": 0,
+      "total_seconds": 1.603,
+      "first_token_seconds": 0.664,
+      "tokens_per_second": 38.3,
+      "output_tokens": 36,
+      "prompt_seconds": 0.65,
+      "truncated": false,
+      "ocr_seconds": 0.0,
+      "retrieval_seconds": 0.0,
+      "recognition_route": "native_vision",
+      "pipeline_seconds": 1.615
+    },
+    {
+      "name": "vision_with_course",
+      "answer": "B",
+      "sources": 1,
+      "total_seconds": 1.891,
+      "first_token_seconds": 0.661,
+      "tokens_per_second": 36.6,
+      "output_tokens": 45,
+      "prompt_seconds": 0.565,
+      "truncated": false,
+      "ocr_seconds": 1.886,
+      "retrieval_seconds": 0.124,
+      "recognition_route": "vision_with_retrieval_ocr",
+      "pipeline_seconds": 3.912
+    }
+  ],
+  "external_attempts": [],
+  "ok": true
+}

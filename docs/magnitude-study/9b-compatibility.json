@@ -1,0 +1,75 @@
+{
+  "date": "2026-11-02",
+  "software": "Magnitude 0.2.15 official Windows x64 installation",
+  "installer_sha256": "dd3a4acb550e328534330e295b03c97b8a3bfa1f6f0dda93019461f3a88df93e",
+  "authenticode_publisher": "Magnitude AI Inc.",
+  "authenticode_status": "Valid",
+  "hardware": {
+    "gpu": "RTX 5060 Laptop 8GB",
+    "ram_gb": 16,
+    "cpu": "Core Ultra 7 251HX"
+  },
+  "original_ollama_files_modified": false,
+  "cases": [
+    {
+      "case": "9B original, vision, 262144 context",
+      "state": "Assessed",
+      "assessment": {
+        "_tag": "DoesNotFit",
+        "profile": {
+          "contextLength": 262144
+        },
+        "totalRequiredBytes": 12446257863,
+        "deficitBytes": 3576353985
+      },
+      "failure": null
+    },
+    {
+      "case": "9B copied metadata 4096, vision, no drafter",
+      "state": "Assessed",
+      "assessment": {
+        "_tag": "DoesNotFit",
+        "profile": {
+          "contextLength": 4096
+        },
+        "totalRequiredBytes": 10539423596,
+        "deficitBytes": 1670217408
+      },
+      "failure": null
+    },
+    {
+      "case": "9B copied metadata 4096, text-only, no drafter",
+      "state": "Assessed",
+      "assessment": {
+        "_tag": "DoesNotFit",
+        "profile": {
+          "contextLength": 4096
+        },
+        "totalRequiredBytes": 9345038660,
+        "deficitBytes": 748532472
+      },
+      "failure": null
+    },
+    {
+      "case": "9B copied metadata 1024, text-only",
+      "state": "Failed",
+      "assessment": null,
+      "failure": {
+        "code": "model_context_too_small",
+        "message": "The selected target has no supported serving context",
+        "retryable": false
+      }
+    },
+    {
+      "case": "9B copied metadata 2048, text-only",
+      "state": "Failed",
+      "assessment": null,
+      "failure": {
+        "code": "model_context_too_small",
+        "message": "The selected target has no supported serving context",
+        "retryable": false
+      }
+    }
+  ],
+  "note": "Reported fit assessment and explicit load refusals, not measured generation latency. Context metadata variants preserve all tensor bytes."
+}

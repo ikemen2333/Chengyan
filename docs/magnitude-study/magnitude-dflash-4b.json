@@ -1,0 +1,250 @@
+{
+  "engine": "magnitude",
+  "model": "local:source-q4_k_m:c5fc27d2fa59",
+  "context": 4096,
+  "thinking": false,
+  "date": "2026-11-02",
+  "note": "Synthetic smoke test, no accuracy inference. Same target tensors; Magnitude context metadata copy. Engine-default KV codecs differ.",
+  "runs": [
+    {
+      "case": "choice",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.476,
+      "first_token_seconds": 0.098,
+      "first_answer_seconds": 0.357,
+      "completion_tokens": 36,
+      "observed_decode_tps": 101.1,
+      "usage": {
+        "prompt_tokens": 295,
+        "completion_tokens": 36,
+        "total_tokens": 331,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 1
+    },
+    {
+      "case": "fill",
+      "answer": "5",
+      "kind": "fill",
+      "correct": true,
+      "total_seconds": 0.351,
+      "first_token_seconds": 0.091,
+      "first_answer_seconds": 0.199,
+      "completion_tokens": 36,
+      "observed_decode_tps": 151.5,
+      "usage": {
+        "prompt_tokens": 285,
+        "completion_tokens": 36,
+        "total_tokens": 321,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 1
+    },
+    {
+      "case": "vision",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.535,
+      "first_token_seconds": 0.31,
+      "first_answer_seconds": 0.396,
+      "completion_tokens": 36,
+      "observed_decode_tps": 178.4,
+      "usage": {
+        "prompt_tokens": 554,
+        "completion_tokens": 36,
+        "total_tokens": 590,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 1
+    },
+    {
+      "case": "essay",
+      "answer": "测试只能验证程序在特定输入下的行为是否符合预期，无法覆盖所有可能的输入组合和边界情况。程序中存在未触及的代码路径、逻辑漏洞或并发问题，测试难以发现。此外，测试无法证明程序在运行期间不会出现内存泄漏、资源耗尽或外部依赖失效等动态问题。因此，测试是验证工具而非证明工具，不能断言程序绝对无错。",
+      "kind": "essay",
+      "correct": null,
+      "total_seconds": 2.216,
+      "first_token_seconds": 0.101,
+      "first_answer_seconds": 0.178,
+      "completion_tokens": 115,
+      "observed_decode_tps": 54.7,
+      "usage": {
+        "prompt_tokens": 292,
+        "completion_tokens": 115,
+        "total_tokens": 407,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 1
+    },
+    {
+      "case": "choice",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.308,
+      "first_token_seconds": 0.089,
+      "first_answer_seconds": 0.163,
+      "completion_tokens": 36,
+      "observed_decode_tps": 190.5,
+      "usage": {
+        "prompt_tokens": 295,
+        "completion_tokens": 36,
+        "total_tokens": 331,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 2
+    },
+    {
+      "case": "fill",
+      "answer": "5",
+      "kind": "fill",
+      "correct": true,
+      "total_seconds": 0.376,
+      "first_token_seconds": 0.104,
+      "first_answer_seconds": 0.223,
+      "completion_tokens": 36,
+      "observed_decode_tps": 146.6,
+      "usage": {
+        "prompt_tokens": 285,
+        "completion_tokens": 36,
+        "total_tokens": 321,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 2
+    },
+    {
+      "case": "vision",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.546,
+      "first_token_seconds": 0.316,
+      "first_answer_seconds": 0.398,
+      "completion_tokens": 36,
+      "observed_decode_tps": 176.5,
+      "usage": {
+        "prompt_tokens": 554,
+        "completion_tokens": 36,
+        "total_tokens": 590,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 2
+    },
+    {
+      "case": "essay",
+      "answer": "测试只能验证程序在特定输入下的行为是否符合预期，无法覆盖所有可能的输入组合和边界情况。程序中存在未触及的代码路径、逻辑漏洞或并发问题，测试难以发现。此外，测试无法证明程序在运行期间不会出现内存泄漏、资源耗尽或外部依赖失效等动态错误。因此，测试是验证工具而非证明工具，不能断言程序绝对无错。",
+      "kind": "essay",
+      "correct": null,
+      "total_seconds": 2.165,
+      "first_token_seconds": 0.099,
+      "first_answer_seconds": 0.185,
+      "completion_tokens": 115,
+      "observed_decode_tps": 56.1,
+      "usage": {
+        "prompt_tokens": 292,
+        "completion_tokens": 115,
+        "total_tokens": 407,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 2
+    },
+    {
+      "case": "choice",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.321,
+      "first_token_seconds": 0.094,
+      "first_answer_seconds": 0.173,
+      "completion_tokens": 36,
+      "observed_decode_tps": 178.1,
+      "usage": {
+        "prompt_tokens": 295,
+        "completion_tokens": 36,
+        "total_tokens": 331,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 3
+    },
+    {
+      "case": "fill",
+      "answer": "5",
+      "kind": "fill",
+      "correct": true,
+      "total_seconds": 0.358,
+      "first_token_seconds": 0.094,
+      "first_answer_seconds": 0.211,
+      "completion_tokens": 36,
+      "observed_decode_tps": 149.7,
+      "usage": {
+        "prompt_tokens": 285,
+        "completion_tokens": 36,
+        "total_tokens": 321,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 3
+    },
+    {
+      "case": "vision",
+      "answer": "B",
+      "kind": "choice",
+      "correct": true,
+      "total_seconds": 0.597,
+      "first_token_seconds": 0.305,
+      "first_answer_seconds": 0.451,
+      "completion_tokens": 36,
+      "observed_decode_tps": 134.0,
+      "usage": {
+        "prompt_tokens": 554,
+        "completion_tokens": 36,
+        "total_tokens": 590,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 3
+    },
+    {
+      "case": "essay",
+      "answer": "测试只能验证程序在特定输入下的行为是否符合预期，无法覆盖所有可能的输入组合和边界情况。程序中存在未触及的代码路径、逻辑漏洞或并发问题，测试难以发现。此外，测试无法证明程序在运行期间不会出现内存泄漏、资源耗尽或外部依赖失效等动态问题。因此，测试是验证工具而非证明工具，不能断言程序绝对无错。",
+      "kind": "essay",
+      "correct": null,
+      "total_seconds": 2.22,
+      "first_token_seconds": 0.094,
+      "first_answer_seconds": 0.172,
+      "completion_tokens": 115,
+      "observed_decode_tps": 54.4,
+      "usage": {
+        "prompt_tokens": 292,
+        "completion_tokens": 115,
+        "total_tokens": 407,
+        "prompt_tokens_details": {
+          "cached_tokens": 246
+        }
+      },
+      "repeat": 3
+    }
+  ]
+}

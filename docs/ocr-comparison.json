@@ -1,0 +1,10 @@
+{
+  "date": "2026-11-02",
+  "sample": "Synthetic English campus badge question, 1200x220 image",
+  "engine": "RapidOCR ONNX CPU 1.4.4",
+  "old_after_warmup_seconds": 2.945,
+  "complete_config_first_seconds": 0.440,
+  "complete_config_second_seconds": 0.098,
+  "config": {"limit_type": "max", "limit_side_len": 960, "intra_op_threads": 4, "inter_op_threads": 1},
+  "note": "Raw engine calls, no image-result cache. Small timing sample, not an OCR accuracy benchmark."
+}
