@@ -21,7 +21,15 @@ def diagnose(destination):
     view=SingleLineView(); view.resize(500,30); view.setPlainText('第一行\n第二行\n第三行')
     assert view.lines==['第一行','第二行','第三行']
     image=Image.new('RGB',(800,160),'white'); draw=ImageDraw.Draw(image)
-    draw.text((20,40),'3x + 5 = 20. Find x.',fill='black',font=ImageFont.truetype('C:/Windows/Fonts/arial.ttf',30))
+    font=None
+    for fp in ('C:/Windows/Fonts/arial.ttf','/System/Library/Fonts/Supplemental/Arial.ttf','/System/Library/Fonts/Helvetica.ttc','/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'):
+        if Path(fp).is_file():
+            try: font=ImageFont.truetype(fp,30); break
+            except Exception: pass
+    if font is None:
+        try: font=ImageFont.load_default(size=30)
+        except TypeError: font=ImageFont.load_default()
+    draw.text((20,40),'3x + 5 = 20. Find x.',fill='black',font=font)
     buffer=io.BytesIO(); image.save(buffer,format='PNG')
     text=ocr_image(buffer.getvalue()); assert '20' in text
     with pymupdf.open() as pdf:

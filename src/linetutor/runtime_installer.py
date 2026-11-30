@@ -65,9 +65,9 @@ def _ensure_runtime_macos():
             if not dest.is_relative_to(target.resolve()):
                 raise RuntimeError('安装包路径无效。')
         tf.extractall(target)
-    bin_path = target / 'ollama'
-    if bin_path.exists():
-        os.chmod(bin_path, 0o755)
+    for bin_path in (target / 'ollama', target / 'bin' / 'ollama'):
+        if bin_path.exists():
+            os.chmod(bin_path, 0o755)
     (target / 'release.json').write_text(json.dumps({'version': VERSION, 'platform': 'darwin'}, encoding='utf-8'), encoding='utf-8')
 
 

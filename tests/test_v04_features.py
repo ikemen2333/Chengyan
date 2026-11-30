@@ -902,6 +902,28 @@ class MiniBarUITests(unittest.TestCase):
                     patch.object(service.sys, 'platform', 'darwin'):
                 self.assertEqual(service.ollama_executable(), expected)
 
+    def test_download_models_lock_is_cross_platform(self):
+        from linetutor import download_models
+        with tempfile.TemporaryDirectory() as tmp:
+            lock_path = Path(tmp) / 'download.lock'
+            h1 = lock_path.open('a+b')
+            download_models._lock_file(h1)
+            h2 = lock_path.open('a+b')
+            try:
+                with self.assertRaises(OSError):
+                    download_models._lock_file(h2)
+            finally:
+                h2.close()
+                download_models._unlock_file(h1)
+                h1.close()
+            # Re-locking succeeds after clean release
+            h3 = lock_path.open('a+b')
+            try:
+                download_models._lock_file(h3)
+            finally:
+                download_models._unlock_file(h3)
+                h3.close()
+
 
 if __name__ == '__main__':
     unittest.main()

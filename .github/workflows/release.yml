@@ -34,6 +34,20 @@ jobs:
             choco install innosetup -y
           }
       - run: python scripts/build_installer.py --output releases/out
+      - name: Smoke test packaged Windows release (clean profile)
+        shell: pwsh
+        run: |
+          $zip = (Get-Item "releases/out/Chengyan-v*-windows-x64.zip" | Select-Object -First 1).FullName
+          $tmp = Join-Path $env:RUNNER_TEMP "win-smoke"
+          $prof = Join-Path $env:RUNNER_TEMP "win-clean-profile"
+          $diag = Join-Path $env:RUNNER_TEMP "win-diag.json"
+          Expand-Archive -Path $zip -DestinationPath $tmp -Force
+          $env:LINETUTOR_HOME = $prof
+          $env:QT_QPA_PLATFORM = "offscreen"
+          & (Join-Path $tmp "Chengyan\Chengyan.exe") --diagnose $diag
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content $diag
+          python -c "import json; d=json.loads(open(r'$diag', encoding='utf-8').read()); assert d['ok'] is True and d['frozen'] is True and d['single_line_rows'] == 3 and d['public_endpoint_blocked'] is True, d"
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
@@ -57,6 +71,16 @@ jobs:
       - run: python -m pip install -e ".[dev]"
       - run: python -m unittest discover -s tests -v
       - run: python scripts/build_macos.py --output releases/out
+      - name: Smoke test packaged macOS DMG (clean profile)
+        run: |
+          DMG=$(ls releases/out/Chengyan-v*-macos-*.dmg | head -n 1)
+          mkdir -p /tmp/chengyan-dmg /tmp/chengyan-app /tmp/chengyan-clean-profile
+          hdiutil attach "$DMG" -nobrowse -mountpoint /tmp/chengyan-dmg
+          cp -R /tmp/chengyan-dmg/Chengyan.app /tmp/chengyan-app/Chengyan.app
+          hdiutil detach /tmp/chengyan-dmg
+          LINETUTOR_HOME=/tmp/chengyan-clean-profile QT_QPA_PLATFORM=offscreen /tmp/chengyan-app/Chengyan.app/Contents/MacOS/Chengyan --diagnose /tmp/mac-diag.json
+          cat /tmp/mac-diag.json
+          python -c "import json; d=json.load(open('/tmp/mac-diag.json', encoding='utf-8')); assert d['ok'] is True and d['frozen'] is True and d['single_line_rows'] == 3 and d['public_endpoint_blocked'] is True, d"
       - uses: actions/upload-artifact@v4
         with:
           name: macos-release

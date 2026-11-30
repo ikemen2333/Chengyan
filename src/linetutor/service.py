@@ -18,9 +18,12 @@ def ollama_executable():
     """Locate the private or system Ollama executable across Windows and macOS/POSIX."""
     if sys.platform == 'win32':
         return (ROOT / 'runtime' / 'ollama' / 'ollama.exe').resolve()
-    private_bin = (ROOT / 'runtime' / 'ollama' / 'ollama').resolve()
-    if private_bin.exists():
-        return private_bin
+    for private_bin in (
+        (ROOT / 'runtime' / 'ollama' / 'ollama').resolve(),
+        (ROOT / 'runtime' / 'ollama' / 'bin' / 'ollama').resolve(),
+    ):
+        if private_bin.exists():
+            return private_bin
     for candidate in (
         Path('/Applications/Ollama.app/Contents/Resources/ollama'),
         Path('/opt/homebrew/bin/ollama'),
@@ -29,7 +32,7 @@ def ollama_executable():
         if candidate.exists():
             return candidate
     which = shutil.which('ollama')
-    return Path(which).resolve() if which else private_bin
+    return Path(which).resolve() if which else (ROOT / 'runtime' / 'ollama' / 'ollama').resolve()
 
 
 def available(base=BASE):
