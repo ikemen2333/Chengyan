@@ -6,13 +6,14 @@ import hashlib
 import subprocess
 import sys
 import time
-from PySide6.QtCore import Qt, QPoint, QRectF, QTimer, QBuffer, QIODevice, QAbstractNativeEventFilter, Signal, QUrl
+from PySide6.QtCore import Qt, QPoint, QRect, QRectF, QTimer, QBuffer, QIODevice, QAbstractNativeEventFilter, Signal, QUrl
 from PySide6.QtGui import QFont, QColor, QKeySequence, QShortcut, QCursor, QPainter, QPen, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication, QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget, QLabel, QToolButton,
     QPushButton, QFrame, QSystemTrayIcon, QMenu,
 )
 from .core import Tutor, Ollama, Library, load_settings, save_settings, image_bytes, ROOT, DATA
+from .capture import RegionCaptureOverlay, grab_screen_region
 from .paths import APP_DIR
 from .secrets import get_cloud_api_key
 from .updater import check_for_updates, download_and_verify_update
@@ -37,7 +38,7 @@ class Hotkeys(QAbstractNativeEventFilter):
         if not enabled or sys.platform != 'win32':
             return
         self.user32 = ctypes.windll.user32
-        for identifier, key in ((1001, 0x20), (1002, 0x56)):
+        for identifier, key in ((1001, 0x20), (1002, 0x56), (1003, 0x41), (1004, 0x52)):
             if self.user32.RegisterHotKey(None, identifier, 0x4000 | 0x0001 | 0x0002, key):
                 self.registered.append(identifier)
 
@@ -49,6 +50,10 @@ class Hotkeys(QAbstractNativeEventFilter):
                     self.window.toggle_visible()
                 elif msg.wParam == 1002:
                     self.window.paste_submit()
+                elif msg.wParam == 1003:
+                    self.window.capture_region_submit()
+                elif msg.wParam == 1004:
+                    self.window.recapture_last_region_submit()
                 return True, 0
         return False, 0
 
@@ -105,6 +110,11 @@ class MainWindow(QWidget):
         self._last_sampled_rgb = None
         self._hovered = False
         self._editing = False
+        self._turn_seq = 0
+        self._last_bar_qss = ''
+        self._last_compact_status = ''
+        self._last_capture = None
+        self._capture_overlay = None
         self._copy_reset_timer = QTimer(self)
         self._copy_reset_timer.setSingleShot(True)
         self._copy_reset_timer.timeout.connect(self._restore_copy_icon)
@@ -225,8 +235,12 @@ class MainWindow(QWidget):
         self._ambient_debounce.timeout.connect(self.refresh_ambient_color)
 
         self._ambient_poll = QTimer(self)
-        self._ambient_poll.setInterval(2500)
+        self._ambient_poll.setInterval(6000)
         self._ambient_poll.timeout.connect(self._poll_ambient)
+
+        self._enter_timer = QTimer(self)
+        self._enter_timer.setSingleShot(True)
+        self._enter_timer.timeout.connect(self._confirm_hover)
 
         self._hover_timer = QTimer(self)
         self._hover_timer.setSingleShot(True)
@@ -240,6 +254,8 @@ class MainWindow(QWidget):
         menu = QMenu()
         menu.addAction('迷你浮条', self.show_compact)
         menu.addAction('完整对话窗', lambda: self.show_chat(normal=True))
+        menu.addAction('框选截图提问 (Ctrl+Alt+A)', self.capture_region_submit)
+        menu.addAction('重截上次区域 (Ctrl+Alt+R)', self.recapture_last_region_submit)
         menu.addAction('粘贴并提问', self.paste_submit)
         menu.addSeparator()
         menu.addAction('知识库资料', self.show_library)
@@ -259,6 +275,8 @@ class MainWindow(QWidget):
             ('Escape', self.hide_current),
             ('Ctrl+Shift+C', self.copy_answer),
             ('Ctrl+N', self.new_session),
+            ('Ctrl+Alt+A', self.capture_region_submit),
+            ('Ctrl+Alt+R', self.recapture_last_region_submit),
         ]:
             shortcut = QShortcut(QKeySequence(key), self)
             shortcut.activated.connect(callback)
@@ -332,7 +350,7 @@ class MainWindow(QWidget):
 
     def _apply_bar_visuals(self):
         c = self._bar_colors()
-        self.setStyleSheet(
+        qss = (
             f"QWidget#bar {{background:transparent;border:0;}}"
             f"QLineEdit#miniInput {{background:transparent;color:{c['text']};border:0;padding:1px 2px;font-size:{self.settings['font_size']}px;selection-background-color:{c['soft']};}}"
             f"QLabel {{color:{c['muted']};background:transparent;}}"
@@ -340,8 +358,11 @@ class MainWindow(QWidget):
             f"QToolButton#miniBtn {{border:0;padding:0;border-radius:7px;background:transparent;color:{c['muted']};}}"
             f"QToolButton#miniBtn:hover {{background:{c['soft']};color:{c['text']};}}"
             f"QToolButton#miniBadgeBtn,QPushButton#miniBadge {{border:0;border-radius:6px;padding:2px 6px;background:{c['soft']};color:{c['muted']};font-size:11px;}}"
-            f"QToolButton#miniBadgeBtn:hover {{color:{c['accent']};}}"
+            f"QToolButton#miniBadgeBtn:hover {{color:{c['text']};}}"
         )
+        if qss != getattr(self, '_last_bar_qss', ''):
+            self._last_bar_qss = qss
+            self.setStyleSheet(qss)
         font = QFont('Microsoft YaHei UI')
         font.setPixelSize(self.settings['font_size'])
         self.answer.setFont(font)
@@ -352,19 +373,19 @@ class MainWindow(QWidget):
         self.lines_button.setIcon(icon('lines2' if self.settings.get('compact_lines', 1) >= 2 else 'lines1', c['muted']))
         self.copy_button.setIcon(icon('copy', c['muted']))
         if hasattr(self, 'stop_mini_btn'):
-            self.stop_mini_btn.setIcon(icon('stop', c['accent']))
+            self.stop_mini_btn.setIcon(icon('stop', c['muted']))
         self.chat_button.setIcon(icon('chat', c['muted']))
         self.more_button.setIcon(icon('more', c['muted']))
         self.mini_send.setIcon(icon('stop' if self.busy else 'send', c['muted']))
         self.update()
 
     def _sync_chrome_visibility(self):
-        show_chrome = (not self.settings['hover_controls']) or self._hovered or self._editing or self.busy
+        show_chrome = (not self.settings['hover_controls']) or self._hovered or self._editing
         self.handle.setVisible(show_chrome)
         self.controls.setVisible(show_chrome and not self._editing)
         self.counter.setVisible(show_chrome and not self._editing)
         if hasattr(self, 'stop_mini_btn'):
-            self.stop_mini_btn.setVisible(self.busy and not self._editing)
+            self.stop_mini_btn.setVisible(show_chrome and self.busy and not self._editing)
             self.copy_button.setVisible(not self.busy)
         has_refs = bool(self.result.get('references'))
         self.ref_badge.setVisible(show_chrome and not self._editing and has_refs)
@@ -427,14 +448,20 @@ class MainWindow(QWidget):
         rgb = sample_window_background(self)
         if rgb is None:
             return
-        if not force and self._last_sampled_rgb is not None and color_distance(rgb, self._last_sampled_rgb) < 8:
+        if not force and self._last_sampled_rgb is not None and color_distance(rgb, self._last_sampled_rgb) < 36:
             return
         self._last_sampled_rgb = rgb
         self.ambient = derive_ambient_palette(rgb)
         self._apply_bar_visuals()
 
     def _poll_ambient(self):
-        if self.isVisible() and self.settings.get('adaptive_bg', True) and self.motion.operation is None:
+        if (
+            self.isVisible()
+            and self.settings.get('adaptive_bg', True)
+            and self.motion.operation is None
+            and not self.busy
+            and not self._hovered
+        ):
             self.refresh_ambient_color(force=False)
 
     def _on_motion_finished(self):
@@ -503,24 +530,21 @@ class MainWindow(QWidget):
         active = self._hovered or self._editing or (self.motion.operation is not None)
         is_dark = c.get('is_dark', self.settings['theme'] == 'night')
 
-        # True glass transparency: virtually invisible at rest (alpha=14 keeps mouse hit-testing
-        # intact without painting an opaque patch), gentle frosted veil on hover/typing.
+        # True glass transparency: virtually invisible at rest (alpha=6 keeps hit-testing
+        # intact without painting a visible slab), zero border on scroll/hover/read.
         fill = QColor(c['surface'])
         if not self.settings.get('adaptive_bg', True):
             fill.setAlpha(235 if active else 210)
         elif self._editing:
             fill.setAlpha(195 if is_dark else 215)
+        elif self._hovered:
+            fill.setAlpha(34 if is_dark else 42)
         elif not self.answer.is_whisper:
-            # Active answer displayed: softly readable translucent backing
-            fill.setAlpha(150 if is_dark else 185)
-        elif active:
-            # Hovering over quiet idle bar: ultra-delicate glass mist (never a solid grey slab!)
-            fill.setAlpha(55 if is_dark else 85)
+            fill.setAlpha(22 if is_dark else 26)
         else:
-            # Resting idle: 94% transparent!
-            fill.setAlpha(14)
+            fill.setAlpha(6)
 
-        if active or (not self.settings.get('adaptive_bg', True)):
+        if self._editing or (self.motion.operation is not None) or (not self.settings.get('adaptive_bg', True)):
             pen_color = QColor(c['line'])
             pen_color.setAlpha(72 if is_dark else 96)
             painter.setPen(QPen(pen_color, 1))
@@ -545,11 +569,21 @@ class MainWindow(QWidget):
 
     def enterEvent(self, event):
         self._hover_timer.stop()
-        self._hovered = True
-        self._sync_chrome_visibility()
+        if self.settings['hover_controls']:
+            if not self._hovered:
+                self._enter_timer.start(220)
+        else:
+            self._hovered = True
+            self._sync_chrome_visibility()
         super().enterEvent(event)
 
+    def _confirm_hover(self):
+        if self.isVisible() and self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            self._hovered = True
+            self._sync_chrome_visibility()
+
     def leaveEvent(self, event):
+        self._enter_timer.stop()
         if self.settings['hover_controls']:
             self._hover_timer.start(380)
         super().leaveEvent(event)
@@ -690,6 +724,8 @@ class MainWindow(QWidget):
             f"QMenu::separator {{height:1px;background:{brd_rgba};margin:5px 10px;}}"
         )
         menu.addAction('展开大窗', lambda: self.show_chat(normal=True))
+        menu.addAction('框选截图提问 (Ctrl+Alt+A)', self.capture_region_submit)
+        menu.addAction('重截上次区域 (Ctrl+Alt+R)', self.recapture_last_region_submit)
         menu.addAction('复制回答', self.copy_answer)
         cloud_ok = bool(
             self.settings.get('cloud_enabled')
@@ -819,6 +855,67 @@ class MainWindow(QWidget):
             return self.encode_qimage(clipboard.image())
         return None
 
+    def _submit_captured_image(self, image):
+        png = self.encode_qimage(image)
+        if not self.current_view().isVisible() or self.current_view().isMinimized():
+            self.show_initial()
+        is_compact = self.settings['view_mode'] == 'compact'
+        self.run_question('', png, compact=is_compact)
+
+    def capture_region_submit(self):
+        if self.busy:
+            self.notice('正在回答，可点“停止”中断。')
+            return
+        screen = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+        if screen is None:
+            self.notice('未检测到可用屏幕。')
+            return
+        pixmap = screen.grabWindow(0)
+        if pixmap.isNull():
+            self.notice('暂时无法读取屏幕画面。')
+            return
+        overlay = RegionCaptureOverlay(screen, pixmap)
+        self._capture_overlay = overlay
+
+        def on_captured(img, rect):
+            self._capture_overlay = None
+            self._last_capture = (overlay.screen_name, QRect(rect))
+            try:
+                self._submit_captured_image(img)
+            except Exception:
+                self.notice('这张图片暂时无法打开。')
+
+        def on_cancelled():
+            self._capture_overlay = None
+
+        overlay.captured.connect(on_captured)
+        overlay.cancelled.connect(on_cancelled)
+        overlay.show()
+        overlay.raise_()
+        overlay.activateWindow()
+
+    def recapture_last_region_submit(self):
+        if self.busy:
+            self.notice('正在回答，可点“停止”中断。')
+            return
+        if not self._last_capture:
+            self.capture_region_submit()
+            return
+        screen_name, rect = self._last_capture
+        screens = QApplication.screens()
+        screen = next((s for s in screens if s.name() == screen_name), None) or QApplication.primaryScreen()
+        if screen is None:
+            self.notice('未检测到可用屏幕。')
+            return
+        img = grab_screen_region(screen, rect)
+        if img is None:
+            self.capture_region_submit()
+            return
+        try:
+            self._submit_captured_image(img)
+        except Exception:
+            self.notice('暂时没能截取上次区域。')
+
     def paste_submit(self):
         if self.busy:
             self.notice('正在回答，可点“停止”中断。')
@@ -851,6 +948,24 @@ class MainWindow(QWidget):
                 self.notice('这张图片暂时无法打开。')
 
     # ---- Core Q&A execution ----
+    @staticmethod
+    def _compact_status_text(phase):
+        txt = str(phase or '')
+        if '云端' in txt:
+            return '· 云端推演'
+        if any(k in txt for k in ('资料', '搜索', '图片', '识别')):
+            return '· 检索资料'
+        return '· 思考中'
+
+    def _set_compact_phase_display(self, phase):
+        if self.settings.get('view_mode') != 'compact' or not self.busy:
+            return
+        txt = self._compact_status_text(phase)
+        if txt != self._last_compact_status:
+            self._last_compact_status = txt
+            self.answer.is_whisper = True
+            self.answer.setPlainText(txt)
+
     def run_question(self, question, image=None, mode=None, previous=None, compact=None, force_route=None):
         if self.busy:
             return False
@@ -862,6 +977,8 @@ class MainWindow(QWidget):
                 if self.settings['view_mode'] == 'chat' and self.chat
                 else 'chat'
             )
+        self._turn_seq += 1
+        turn_id = self._turn_seq
         self.busy = True
         self.busyChanged.emit(True)
         self._apply_bar_visuals()
@@ -870,9 +987,14 @@ class MainWindow(QWidget):
         self.started_at = time.perf_counter()
         self.result = {}
         self.ref_badge.hide()
-        self.answer.clear()
-        self.answer.follow = True
         self.phase = '正在准备…'
+        self._last_compact_status = ''
+        if self.settings.get('view_mode') == 'compact':
+            self.answer.is_whisper = True
+            self._set_compact_phase_display(self.phase)
+        else:
+            self.answer.clear()
+        self.answer.follow = True
         self.copy_button.setEnabled(False)
 
         record = {'question': question, 'image': image, 'result': None, 'partial': '', 'thinking': '', 'traces': []}
@@ -882,7 +1004,13 @@ class MainWindow(QWidget):
         self.turnStarted.emit(record)
 
         settings = self.settings.copy()
-        use_prev = previous if previous is not None else (mode in ('chat', 'explain', 'essay'))
+        if previous is None:
+            if compact and image and not (question or '').strip():
+                use_prev = False
+            else:
+                use_prev = mode in ('chat', 'explain', 'essay')
+        else:
+            use_prev = bool(previous)
         carry = self.history.copy() if use_prev else None
 
         worker = Worker(
@@ -903,14 +1031,14 @@ class MainWindow(QWidget):
         )
         self.worker = worker
         self.active_workers.append(worker)
-        worker.token.connect(self.on_token)
-        worker.think.connect(self.on_think)
-        worker.trace.connect(self.on_trace)
-        worker.status.connect(self.set_phase)
-        worker.result.connect(lambda result: self.complete(record, result))
-        worker.failed.connect(lambda text: self.failed(record, text))
-        worker.finished.connect(lambda: self.finish_worker(worker))
-        self.pulse.start(250)
+        worker.token.connect(lambda tok, tid=turn_id: self.on_token(tok, tid))
+        worker.think.connect(lambda chunk, tid=turn_id: self.on_think(chunk, tid))
+        worker.trace.connect(lambda tr, tid=turn_id: self.on_trace(tr, tid))
+        worker.status.connect(lambda ph, tid=turn_id: self.set_phase(ph, tid))
+        worker.result.connect(lambda result, r=record, tid=turn_id: self.complete(r, result, tid))
+        worker.failed.connect(lambda text, r=record, tid=turn_id: self.failed(r, text, tid))
+        worker.finished.connect(lambda w=worker, tid=turn_id: self.finish_worker(w, tid))
+        self.pulse.start(1000)
         worker.start()
         return True
 
@@ -943,37 +1071,52 @@ class MainWindow(QWidget):
             self.chat.reload_records()
         self.run_question(new_question, target.get('image'))
 
-    def set_phase(self, phase):
+    def set_phase(self, phase, turn_id=None):
+        if turn_id is not None and turn_id != self._turn_seq:
+            return
         self.phase = phase
         self.phaseChanged.emit(phase)
         self.update_status()
 
     def update_status(self):
         if self.busy and not self.has_tokens:
-            self.answer.setPlainText(f'{self.phase}  {time.perf_counter() - self.started_at:.0f}s')
+            if self.settings.get('view_mode') == 'compact':
+                self._set_compact_phase_display(self.phase)
+            else:
+                self.answer.setPlainText(f'{self.phase}  {time.perf_counter() - self.started_at:.0f}s')
 
-    def on_think(self, chunk):
+    def on_think(self, chunk, turn_id=None):
+        if turn_id is not None and turn_id != self._turn_seq:
+            return
         if self.records:
             self.records[-1]['thinking'] = self.records[-1].get('thinking', '') + chunk
         self.thinkToken.emit(chunk)
 
-    def on_trace(self, trace):
+    def on_trace(self, trace, turn_id=None):
+        if turn_id is not None and turn_id != self._turn_seq:
+            return
         if self.records:
             self.records[-1].setdefault('traces', []).append(trace)
         self.traceAdded.emit(trace)
 
-    def on_token(self, token):
-        if not self.has_tokens:
-            self.answer.is_whisper = False
-            self.answer.clear()
-            self.has_tokens = True
-        self.answer.add_token(token)
+    def on_token(self, token, turn_id=None):
+        if turn_id is not None and turn_id != self._turn_seq:
+            return
+        if self.settings.get('view_mode') != 'compact':
+            if not self.has_tokens:
+                self.answer.is_whisper = False
+                self.answer.clear()
+                self.has_tokens = True
+            self.answer.add_token(token)
         if self.records:
             self.records[-1]['partial'] = self.records[-1].get('partial', '') + token
         self.answerToken.emit(token)
 
-    def complete(self, record, result):
+    def complete(self, record, result, turn_id=None):
+        if turn_id is not None and turn_id != self._turn_seq:
+            return
         self.has_tokens = True
+        self._last_compact_status = ''
         self.answer.is_whisper = False
         self.result = result
         record['result'] = result
@@ -998,10 +1141,13 @@ class MainWindow(QWidget):
         display = result['display'] if self.settings['show_confidence'] else result['answer']
         self.answer.finish(display)
         self.turnReady.emit(result)
-        self.set_phase('已完成')
+        self.set_phase('已完成', turn_id)
 
-    def failed(self, record, text):
+    def failed(self, record, text, turn_id=None):
+        if turn_id is not None and turn_id != self._turn_seq:
+            return
         self.has_tokens = True
+        self._last_compact_status = ''
         if text == '已停止':
             message = '已停止'
         elif '未安装' in text:
@@ -1018,15 +1164,16 @@ class MainWindow(QWidget):
         self.turnReady.emit(result)
         self.phaseChanged.emit(message)
 
-    def finish_worker(self, worker):
+    def finish_worker(self, worker, turn_id=None):
         if worker in self.active_workers:
             self.active_workers.remove(worker)
-        if worker is self.worker:
+        if worker is self.worker and (turn_id is None or turn_id == self._turn_seq):
             self.worker = None
             self.busy = False
             self.pulse.stop()
             self.busyChanged.emit(False)
             self._apply_bar_visuals()
+            self._sync_chrome_visibility()
             self.mini_send.setToolTip('发送（Enter）')
         worker.deleteLater()
         if self.quitting and not self.active_workers:
@@ -1034,9 +1181,26 @@ class MainWindow(QWidget):
             QApplication.quit()
 
     def stop(self):
-        if self.worker:
-            self.worker.cancel.set()
-            self.set_phase('正在停止…')
+        w = self.worker
+        if not w and not self.busy:
+            return
+        self._turn_seq += 1
+        if w is not None:
+            w.cancel.set()
+        self.worker = None
+        self.busy = False
+        self.pulse.stop()
+        self.busyChanged.emit(False)
+        self._last_compact_status = ''
+        self.answer.is_whisper = True
+        msg = '· 已停止' if self.settings.get('view_mode') == 'compact' else '已停止'
+        self.answer.finish(msg)
+        self._apply_bar_visuals()
+        self._sync_chrome_visibility()
+        self.mini_send.setToolTip('发送（Enter）')
+        if self.chat:
+            self.chat.status.setText('已停止')
+        self.phaseChanged.emit('已停止')
 
     def prewarm(self):
         settings = self.settings.copy()
@@ -1144,7 +1308,7 @@ class MainWindow(QWidget):
             return
         QApplication.clipboard().setText(plain_answer(ans))
         c = self._bar_colors()
-        self.copy_button.setIcon(icon('check', c['accent']))
+        self.copy_button.setIcon(icon('check', c['muted']))
         self._copy_reset_timer.start(1200)
 
     def _restore_copy_icon(self):
@@ -1240,7 +1404,7 @@ class MainWindow(QWidget):
         if getattr(self, '_cleaned_up', False):
             return
         self._cleaned_up = True
-        for timer_name in ('_ambient_poll', 'pulse', '_copy_reset_timer', '_geometry_timer', '_hover_timer', '_ambient_debounce'):
+        for timer_name in ('_ambient_poll', 'pulse', '_copy_reset_timer', '_geometry_timer', '_enter_timer', '_hover_timer', '_ambient_debounce'):
             t = getattr(self, timer_name, None)
             if t is not None:
                 try:

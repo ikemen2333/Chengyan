@@ -61,7 +61,7 @@ def derive_ambient_palette(bg_rgb):
         menu_bg = shift_rgb(surface, 14)
         text = (212, 217, 226)
         muted = (130, 138, 154)
-        accent = (138, 162, 240)
+        accent = (168, 174, 186)
     else:
         hover_surface = shift_rgb(surface, -4 if (r + g + b) > 740 else 4)
         soft = shift_rgb(surface, -12)
@@ -69,7 +69,7 @@ def derive_ambient_palette(bg_rgb):
         menu_bg = (255, 255, 255) if (r + g + b) > 700 else shift_rgb(surface, 6)
         text = (56, 62, 74)
         muted = (134, 142, 156)
-        accent = (88, 112, 212)
+        accent = (92, 100, 114)
 
     return {
         'raw_bg': bg_rgb,

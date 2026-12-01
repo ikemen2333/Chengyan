@@ -851,12 +851,17 @@ class Tutor:
         if strict:
             sys_parts.append(STRICT_KB_ADDON)
 
-        user_text = question.strip() or '请看看这张图片并说明重点。'
+        lang = self.settings.get('answer_language', 'auto')
+        default_img_prompt = (
+            'Look at this image (such as a multiple-choice or calculation question) and give the exact answer directly.'
+            if lang == 'en'
+            else '请查看这张图片内容，直接给出清晰准确的答案和关键结论。'
+        )
+        user_text = question.strip() or default_img_prompt
         if recognized and use_agentic:
             user_text += f'\n\n（图片中识别出的文字供检索参考：{recognized[:600]}）'
         if direct_context:
             user_text += direct_context
-        lang = self.settings.get('answer_language', 'auto')
         if lang == 'en':
             user_text += '\n\n(Respond strictly in pure English only — zero Chinese characters, no parenthetical Chinese translations or Chinese filenames.)'
         elif lang == 'zh':
@@ -935,7 +940,7 @@ class Tutor:
                     round_on_token,
                     cancel=cancel,
                     tools=round_tools,
-                    think=use_think,
+                    think=(False if loop_recovered else use_think),
                     on_think=handle_think,
                     num_predict=predict_budget,
                 )
@@ -984,11 +989,15 @@ class Tutor:
             if stats.get('loop_stopped') and not tool_calls:
                 if not loop_recovered and round_idx < max_rounds - 1:
                     loop_recovered = True
-                    warnings.append('检测到推理重复循环，已自动切换思路重新作答。')
+                    warnings.append('检测到推理超时或重复循环，已切换直出模式收敛作答。')
                     messages.append({'role': 'assistant', 'content': content[:600]})
                     messages.append({
                         'role': 'user',
-                        'content': '检测到推理陷入重复循环，请停止重复，换个角度简洁核对后直接给出最终答案。',
+                        'content': (
+                            'Reasoning took too long or stalled. Stop thinking and immediately output the final clear English answer based on what you already have.'
+                            if lang == 'en'
+                            else '检测到推理超时或重复循环，请停止继续思考，直接基于已有线索简洁输出最终答案。'
+                        ),
                     })
                     continue
                 warnings.append('检测到重复输出循环，已自动截断冗余结尾。')

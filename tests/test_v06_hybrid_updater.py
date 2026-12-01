@@ -11,9 +11,12 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 
 import numpy as np
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QRect
+from PySide6.QtGui import QColor, QEnterEvent, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel
 
-from linetutor import core, library as lib, paths, secrets, settings as settings_mod, updater
+from linetutor import ambient, capture, core, library as lib, paths, secrets, settings as settings_mod, transport, updater
+from linetutor.app import MainWindow
 from linetutor.cloud import CloudClient, validate_cloud_url
 from linetutor.router import decide_route, is_calculation_or_hard_query, parse_route_prefix
 from linetutor.settings_ui import SettingsDialog
@@ -360,6 +363,198 @@ class UpdaterAndSettingsUITests(unittest.TestCase):
                 self.assertEqual(vals['cloud_thinking_level'], 'medium')
                 self.assertEqual(secrets.get_cloud_api_key('gemini'), 'temp-ui-key')
                 d.close()
+
+
+class V062UXAndCancelTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.windows = []
+        self.patches = [
+            patch('linetutor.settings.DATA', Path(self.temp.name)),
+            patch('linetutor.chat_ui.Library', return_value=unittest.mock.MagicMock(courses=lambda: [])),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for w in self.windows:
+            if isinstance(w, MainWindow):
+                if w.chat:
+                    w.chat.hide()
+                    w.chat.deleteLater()
+                app.removeNativeEventFilter(w.hotkeys)
+                w.hotkeys.close()
+                w.tray.hide()
+            w.hide()
+            w.deleteLater()
+        app.processEvents()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        for p in self.patches:
+            p.stop()
+        self.temp.cleanup()
+
+    def test_cancel_token_and_runaway_thinking_recovery(self):
+        tok = transport.CancelToken()
+        aborted = []
+        tok.register(lambda: aborted.append(True))
+        tok.set()
+        self.assertEqual(aborted, [True])
+        self.assertTrue(tok.is_set())
+
+        # Ollama.stream breaks out when thinking exceeds MAX_THINK_SECONDS without output
+        class FakeSlowResp:
+            status_code = 200
+            ok = True
+            text = ''
+
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def close(self): pass
+
+            def iter_lines(self, chunk_size=1):
+                for _ in range(5):
+                    yield json.dumps({'message': {'thinking': 'still thinking...'}, 'done': False}).encode('utf-8')
+
+        ol = transport.Ollama(settings_mod.DEFAULTS)
+        ol.session.post = lambda *a, **kw: FakeSlowResp()
+        with patch.object(transport, 'MAX_THINK_SECONDS', 0.0):
+            txt, st = ol.stream([{'role': 'user', 'content': 'q'}], lambda _: None, think=True)
+        self.assertEqual(txt, '')
+        self.assertTrue(st['loop_stopped'])
+
+        # Core recovery round turns think=False and produces clean final answer
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with patch.object(lib, 'DATA', tpath), patch.object(paths, 'DATA', tpath):
+                library = lib.Library(tpath / 'library.sqlite3')
+
+                class FakeOllama:
+                    settings = settings_mod.DEFAULTS
+                    def __init__(self):
+                        self.thinks = []
+                    def models(self): return [settings_mod.DEFAULTS['model']]
+                    def stream(self, messages, on_token, think=True, **kw):
+                        self.thinks.append(think)
+                        if len(self.thinks) == 1:
+                            return '', {'loop_stopped': True, 'tool_calls': [], 'thinking': 'long'}
+                        on_token('Answer is B')
+                        return 'Answer is B', {'loop_stopped': False, 'tool_calls': []}
+
+                fo = FakeOllama()
+                tutor = core.Tutor({**settings_mod.DEFAULTS, 'web_search': False, 'agentic_rag': False}, library)
+                tutor.ollama = fo
+                res = tutor.answer('Which option?', None, lambda _: None, lambda _: None, mode='chat')
+        self.assertEqual(fo.thinks, [True, False])
+        self.assertEqual(res['answer'], 'Answer is B')
+
+    def test_compact_zero_flicker_stale_turn_isolation_and_no_blue_accent(self):
+        # Neutral slate accent (never saturated blue)
+        pal_dark = ambient.derive_ambient_palette((20, 22, 28))
+        pal_light = ambient.derive_ambient_palette((245, 245, 245))
+        for pal in (pal_dark, pal_light):
+            c = QColor(pal['accent'])
+            self.assertLessEqual(abs(c.red() - c.blue()), 30)
+
+        main = MainWindow(native=False)
+        self.windows.append(main)
+        main.settings['hover_controls'] = True
+        main.settings['adaptive_bg'] = True
+        main.ambient = pal_light
+        main.show_compact()
+        app.processEvents()
+
+        # Enter without waiting 220ms hover-intent -> controls remain hidden
+        main.enterEvent(QEnterEvent(QPointF(10, 10), QPointF(10, 10), QPointF(10, 10)))
+        self.assertFalse(main._hovered)
+        self.assertFalse(main.controls.isVisible())
+
+        # Start question 1 (with existing history) and verify compact mode suppresses per-token UI thrashing
+        main.history = [{'role': 'user', 'content': 'old q'}, {'role': 'assistant', 'content': 'old a'}]
+        captured_carries = []
+
+        class StubWorker:
+            def __init__(self, fn, parent=None):
+                self.task = fn
+                self.cancel = transport.CancelToken()
+                self.token = MagicSig()
+                self.think = MagicSig()
+                self.trace = MagicSig()
+                self.status = MagicSig()
+                self.result = MagicSig()
+                self.failed = MagicSig()
+                self.finished = MagicSig()
+            def start(self): pass
+            def isRunning(self): return False
+            def deleteLater(self): pass
+
+        class MagicSig:
+            def __init__(self): self._cbs = []
+            def connect(self, cb): self._cbs.append(cb)
+            def emit(self, *a):
+                for cb in list(self._cbs):
+                    cb(*a)
+
+        with patch('linetutor.app.Worker', StubWorker):
+            main.run_question('', b'fake-png-1', compact=True)
+            tid1 = main._turn_seq
+            rec1 = main.records[-1]
+            # Busy in compact mode: chrome stays hidden, status is calm whisper, tokens do not flicker answer widget
+            self.assertFalse(main.controls.isVisible())
+            self.assertTrue(main.answer.is_whisper)
+            before_txt = main.answer.toPlainText()
+            main.on_token('streaming token ', tid1)
+            self.assertEqual(main.answer.toPlainText(), before_txt)
+            self.assertEqual(rec1['partial'], 'streaming token ')
+
+            # Stop immediately frees bar, cancels token, and discards turn 1
+            main.stop()
+            self.assertFalse(main.busy)
+            self.assertNotEqual(main._turn_seq, tid1)
+
+            # Start question 2 with fresh standalone screenshot
+            main.run_question('', b'fake-png-2', compact=True)
+            tid2 = main._turn_seq
+            rec2 = main.records[-1]
+
+            # Late completion signal from cancelled turn 1 MUST be ignored
+            main.complete(rec1, {'answer': 'STALE Q1 ANSWER', 'display': 'STALE Q1 ANSWER', 'references': [], 'history': []}, tid1)
+            self.assertNotEqual(main.result.get('answer'), 'STALE Q1 ANSWER')
+
+            # Genuine turn 2 completion updates compact answer cleanly
+            main.complete(rec2, {'answer': 'Option C', 'display': 'Option C', 'references': [], 'history': []}, tid2)
+            self.assertEqual(main.answer.toPlainText(), 'Option C')
+            self.assertFalse(main.answer.is_whisper)
+
+        # Standalone compact screenshot in run_question must NOT inherit previous history
+        with patch('linetutor.app.Tutor') as mock_tutor_cls:
+            mock_tutor_cls.return_value.answer.side_effect = lambda q, img, *a, **kw: captured_carries.append(a[3]) or {
+                'answer': 'B', 'display': 'B', 'references': [], 'history': []
+            }
+            main.history = [{'role': 'user', 'content': 'q1'}, {'role': 'assistant', 'content': 'a1'}]
+            main.run_question('', b'standalone-shot', compact=True)
+            # Execute the scheduled worker task synchronously to inspect carry
+            task_fn = main.worker.task
+            task_fn(main.worker)
+            main.stop()
+        self.assertEqual(captured_carries, [None])
+
+    def test_zero_dimming_capture_crop_and_overlay(self):
+        pix = QPixmap(200, 120)
+        pix.setDevicePixelRatio(1.5)
+        pix.fill(QColor('white'))
+        img = capture.crop_pixmap_logical(pix, QRect(10, 20, 60, 30))
+        self.assertIsNotNone(img)
+        self.assertEqual(img.width(), 90)
+        self.assertEqual(img.height(), 45)
+        self.assertIsNone(capture.crop_pixmap_logical(pix, QRect(0, 0, 4, 4)))
+
+        overlay = capture.RegionCaptureOverlay(screen=None, pixmap=pix)
+        self.windows.append(overlay)
+        overlay.resize(120, 80)
+        overlay.show()
+        app.processEvents()
+        shot = overlay.grab().toImage()
+        self.assertLessEqual(shot.pixelColor(60, 40).alpha(), 2)
 
 
 if __name__ == '__main__':

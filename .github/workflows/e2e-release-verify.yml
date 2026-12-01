@@ -5,7 +5,7 @@ on:
       release_tag:
         description: 'Release tag to download and test end-to-end'
         required: true
-        default: 'v0.6.1'
+        default: 'v0.6.2'
   push:
     branches:
       - main
@@ -18,7 +18,7 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 30
     env:
-      TAG: ${{ inputs.release_tag || 'v0.6.1' }}
+      TAG: ${{ inputs.release_tag || 'v0.6.2' }}
       E2E_HOME: /tmp/e2e-mac-home
     steps:
       - uses: actions/checkout@v4
@@ -120,7 +120,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     env:
-      TAG: ${{ inputs.release_tag || 'v0.6.1' }}
+      TAG: ${{ inputs.release_tag || 'v0.6.2' }}
       PYTHONUTF8: '1'
     steps:
       - uses: actions/checkout@v4

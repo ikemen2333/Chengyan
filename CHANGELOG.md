@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.2 — 2026-12-01
+
+- **Built-In Zero-Dimming Region Screenshot (`src/linetutor/capture.py`, `src/linetutor/app.py`)**: Add `Ctrl+Alt+A` region capture overlay (transparent hit layer with zero screen dimming) and `Ctrl+Alt+R` silent repeat-last-region capture without relying on Windows Snipping Tool.
+- **Zero-Flicker, Zero-Border, Zero-Blue Single-Line Mode (`src/linetutor/app.py`, `src/linetutor/ambient.py`)**: Suppress per-token reflow flashing and ticking seconds while generating in single-line mode (rendering only calm static status until completion), remove busy-state controls/blue stop highlights, eliminate hover/scroll borders, add 220ms hover-intent debounce and QSS caching, and calm ambient polling hysteresis.
+- **Instant Stop, Stale-Result Isolation & Runaway Thinking Guard (`src/linetutor/transport.py`, `src/linetutor/cloud.py`, `src/linetutor/core.py`)**: Introduce `CancelToken` to abort blocked HTTP streams immediately on Stop, invalidate stale worker signals via `_turn_seq` so cancelled turns never overwrite subsequent screenshots, isolate standalone compact screenshots from prior turn history, and cap runaway silent thinking at `MAX_THINK_SECONDS` (90s) before switching to direct answer synthesis (`think=False`).
+
 ## 0.6.1 — 2026-11-30
 
 - **Gemini `<thought>` Streaming Fix (`src/linetutor/cloud.py`)**: Safely handle boolean `extra_content.google.thought` SSE markers and split `<thought>...</thought>` spans cleanly across partial chunk boundaries without `TypeError`.

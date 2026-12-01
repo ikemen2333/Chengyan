@@ -8,7 +8,7 @@ import requests
 
 from .secrets import get_cloud_api_key
 from .settings import load_settings
-from .transport import _has_repetition_loop, checked
+from .transport import MAX_THINK_SECONDS, Cancelled, _has_repetition_loop, abort_on_cancel, checked
 
 CLOUD_PRESETS = {
     'deepseek': {
@@ -218,105 +218,116 @@ class CloudClient:
             on_token(text)
             out_chunks += 1
 
-        with self.session.post(
-            self.base + '/chat/completions',
-            headers=self._headers(),
-            json=body,
-            stream=True,
-            timeout=(5, 180),
-            allow_redirects=False,
-        ) as response:
-            if not response.ok:
-                raise RuntimeError(f'云端服务请求失败（HTTP {response.status_code}）：{response.text[:240]}')
-            for raw_bytes in response.iter_lines(chunk_size=1):
-                checked(cancel)
-                raw = raw_bytes.decode('utf-8', errors='replace') if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes or '')
-                if not raw or not raw.startswith('data:'):
-                    continue
-                payload = raw[5:].strip()
-                if payload == '[DONE]':
-                    break
-                try:
-                    chunk = json.loads(payload)
-                except ValueError:
-                    continue
-                choices = chunk.get('choices') or []
-                if not choices:
-                    continue
-                delta = choices[0].get('delta') or {}
-                finish_reason = choices[0].get('finish_reason') or finish_reason
-
-                extra_google = (delta.get('extra_content') or {}).get('google') or {}
-                google_thought = extra_google.get('thought')
-                reasoning = ''
-                for cand in (delta.get('reasoning_content'), delta.get('reasoning'), google_thought):
-                    if isinstance(cand, str) and cand:
-                        reasoning = cand
-                        break
-                if reasoning:
-                    _emit_think(reasoning)
-
-                token = delta.get('content')
-                if isinstance(token, str) and token:
-                    buf = pending + token
-                    pending = ''
-                    while buf:
-                        if not in_thought:
-                            idx = buf.find('<thought>')
-                            if idx != -1:
-                                if idx > 0:
-                                    (_emit_think if google_thought is True else _emit_answer)(buf[:idx])
-                                in_thought = True
-                                buf = buf[idx + 9:]
-                            else:
-                                keep = _trailing_tag_prefix(buf, '<thought>')
-                                head = buf[:len(buf) - keep] if keep else buf
-                                if head:
-                                    (_emit_think if google_thought is True else _emit_answer)(head)
-                                pending = buf[len(buf) - keep:] if keep else ''
+        try:
+            with abort_on_cancel(cancel, self.session):
+                with self.session.post(
+                    self.base + '/chat/completions',
+                    headers=self._headers(),
+                    json=body,
+                    stream=True,
+                    timeout=(5, 180),
+                    allow_redirects=False,
+                ) as response:
+                    with abort_on_cancel(cancel, response):
+                        if not response.ok:
+                            raise RuntimeError(f'云端服务请求失败（HTTP {response.status_code}）：{response.text[:240]}')
+                        for raw_bytes in response.iter_lines(chunk_size=1):
+                            checked(cancel)
+                            raw = raw_bytes.decode('utf-8', errors='replace') if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes or '')
+                            if not raw or not raw.startswith('data:'):
+                                continue
+                            payload = raw[5:].strip()
+                            if payload == '[DONE]':
                                 break
-                        else:
-                            idx = buf.find('</thought>')
-                            if idx != -1:
-                                if idx > 0:
-                                    _emit_think(buf[:idx])
-                                in_thought = False
-                                buf = buf[idx + 10:]
+                            try:
+                                chunk = json.loads(payload)
+                            except ValueError:
+                                continue
+                            choices = chunk.get('choices') or []
+                            if not choices:
+                                continue
+                            delta = choices[0].get('delta') or {}
+                            finish_reason = choices[0].get('finish_reason') or finish_reason
+
+                            extra_google = (delta.get('extra_content') or {}).get('google') or {}
+                            google_thought = extra_google.get('thought')
+                            reasoning = ''
+                            for cand in (delta.get('reasoning_content'), delta.get('reasoning'), google_thought):
+                                if isinstance(cand, str) and cand:
+                                    reasoning = cand
+                                    break
+                            if reasoning:
+                                _emit_think(reasoning)
+
+                            token = delta.get('content')
+                            if isinstance(token, str) and token:
+                                buf = pending + token
+                                pending = ''
+                                while buf:
+                                    if not in_thought:
+                                        idx = buf.find('<thought>')
+                                        if idx != -1:
+                                            if idx > 0:
+                                                (_emit_think if google_thought is True else _emit_answer)(buf[:idx])
+                                            in_thought = True
+                                            buf = buf[idx + 9:]
+                                        else:
+                                            keep = _trailing_tag_prefix(buf, '<thought>')
+                                            head = buf[:len(buf) - keep] if keep else buf
+                                            if head:
+                                                (_emit_think if google_thought is True else _emit_answer)(head)
+                                            pending = buf[len(buf) - keep:] if keep else ''
+                                            break
+                                    else:
+                                        idx = buf.find('</thought>')
+                                        if idx != -1:
+                                            if idx > 0:
+                                                _emit_think(buf[:idx])
+                                            in_thought = False
+                                            buf = buf[idx + 10:]
+                                            if not output:
+                                                buf = buf.lstrip('\r\n')
+                                        else:
+                                            keep = _trailing_tag_prefix(buf, '</thought>')
+                                            head = buf[:len(buf) - keep] if keep else buf
+                                            if head:
+                                                _emit_think(head)
+                                            pending = buf[len(buf) - keep:] if keep else ''
+                                            break
+
+                            for tc_delta in delta.get('tool_calls') or []:
+                                idx = tc_delta.get('index', 0)
+                                entry = tool_accum.setdefault(idx, {
+                                    'id': tc_delta.get('id') or f'call_{idx}',
+                                    'function': {'name': '', 'arguments': ''},
+                                })
+                                if tc_delta.get('id'):
+                                    entry['id'] = tc_delta['id']
+                                if tc_delta.get('extra_content'):
+                                    entry['extra_content'] = tc_delta['extra_content']
+                                elif delta.get('extra_content') and 'extra_content' not in entry:
+                                    entry['extra_content'] = delta['extra_content']
+                                fn = tc_delta.get('function') or {}
+                                if fn.get('name'):
+                                    entry['function']['name'] += fn['name']
+                                if fn.get('arguments'):
+                                    entry['function']['arguments'] += fn['arguments']
+
+                            if not tool_accum:
+                                if out_chunks >= 24 and out_chunks % 8 == 0 and _has_repetition_loop(''.join(output[-120:])):
+                                    loop_stopped = True
+                                    break
                                 if not output:
-                                    buf = buf.lstrip('\r\n')
-                            else:
-                                keep = _trailing_tag_prefix(buf, '</thought>')
-                                head = buf[:len(buf) - keep] if keep else buf
-                                if head:
-                                    _emit_think(head)
-                                pending = buf[len(buf) - keep:] if keep else ''
-                                break
-
-                for tc_delta in delta.get('tool_calls') or []:
-                    idx = tc_delta.get('index', 0)
-                    entry = tool_accum.setdefault(idx, {
-                        'id': tc_delta.get('id') or f'call_{idx}',
-                        'function': {'name': '', 'arguments': ''},
-                    })
-                    if tc_delta.get('id'):
-                        entry['id'] = tc_delta['id']
-                    if tc_delta.get('extra_content'):
-                        entry['extra_content'] = tc_delta['extra_content']
-                    elif delta.get('extra_content') and 'extra_content' not in entry:
-                        entry['extra_content'] = delta['extra_content']
-                    fn = tc_delta.get('function') or {}
-                    if fn.get('name'):
-                        entry['function']['name'] += fn['name']
-                    if fn.get('arguments'):
-                        entry['function']['arguments'] += fn['arguments']
-
-                if not tool_accum:
-                    if out_chunks >= 24 and out_chunks % 8 == 0 and _has_repetition_loop(''.join(output[-120:])):
-                        loop_stopped = True
-                        break
-                    if not output and think_chunks >= 32 and think_chunks % 8 == 0 and _has_repetition_loop(''.join(thinking_parts[-120:])):
-                        loop_stopped = True
-                        break
+                                    if (time.perf_counter() - start) >= MAX_THINK_SECONDS or (
+                                        think_chunks >= 32 and think_chunks % 8 == 0 and _has_repetition_loop(''.join(thinking_parts[-120:]))
+                                    ):
+                                        loop_stopped = True
+                                        break
+        except Cancelled:
+            raise
+        except Exception:
+            checked(cancel)
+            raise
 
         if pending:
             (_emit_think if in_thought else _emit_answer)(pending)

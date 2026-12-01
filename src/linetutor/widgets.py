@@ -8,7 +8,7 @@ from PySide6.QtWidgets import (
     QWidget, QCheckBox, QComboBox, QPushButton, QFrame, QVBoxLayout, QHBoxLayout,
     QScrollArea, QApplication, QSizePolicy, QLineEdit,
 )
-from .transport import Cancelled
+from .transport import Cancelled, CancelToken
 
 
 class Worker(QThread):
@@ -22,7 +22,7 @@ class Worker(QThread):
     def __init__(self, task, parent=None):
         super().__init__(parent)
         self.task = task
-        self.cancel = threading.Event()
+        self.cancel = CancelToken()
 
     def run(self):
         try:

@@ -1,20 +1,89 @@
 """Inference transport: loopback only, redirects and environment proxies disabled."""
 import base64
+from contextlib import contextmanager
 import json
+import threading
 import time
 from urllib.parse import urlsplit
 import numpy as np
 import requests
 from .settings import load_settings
 
+MAX_THINK_SECONDS = 90.0
+
 
 class Cancelled(Exception):
     pass
 
 
+class CancelToken:
+    """Thread-safe cancellation token supporting instant socket-close abort callbacks."""
+
+    def __init__(self):
+        self._event = threading.Event()
+        self._lock = threading.Lock()
+        self._callbacks = []
+
+    def is_set(self):
+        return self._event.is_set()
+
+    def clear(self):
+        self._event.clear()
+
+    def register(self, callback):
+        with self._lock:
+            if self._event.is_set():
+                try:
+                    callback()
+                except Exception:
+                    pass
+                return
+            self._callbacks.append(callback)
+
+    def unregister(self, callback):
+        with self._lock:
+            try:
+                self._callbacks.remove(callback)
+            except ValueError:
+                pass
+
+    def set(self):
+        with self._lock:
+            self._event.set()
+            cbs = list(self._callbacks)
+            self._callbacks.clear()
+        for cb in cbs:
+            try:
+                cb()
+            except Exception:
+                pass
+
+
 def checked(cancel):
     if cancel and cancel.is_set():
         raise Cancelled('已停止')
+
+
+@contextmanager
+def abort_on_cancel(cancel, *closables):
+    """Close blocking HTTP streams/sessions immediately when cancel is triggered."""
+    if not cancel or not hasattr(cancel, 'register'):
+        yield
+        return
+
+    def _abort():
+        for obj in closables:
+            if obj is not None:
+                try:
+                    obj.close()
+                except Exception:
+                    pass
+
+    cancel.register(_abort)
+    try:
+        yield
+    finally:
+        cancel.unregister(_abort)
 
 
 def validate_loopback(url):
@@ -163,56 +232,66 @@ class Ollama:
         think_chunks = 0
         out_chunks = 0
 
-        for attempt in range(2):
+        try:
+            with abort_on_cancel(cancel, self.session):
+                for attempt in range(2):
+                    checked(cancel)
+                    with self.session.post(
+                        self.base + '/api/chat',
+                        json=body,
+                        stream=True,
+                        timeout=(3, 240),
+                        allow_redirects=False,
+                    ) as response:
+                        with abort_on_cancel(cancel, response):
+                            if response.status_code >= 500 and attempt == 0:
+                                checked(cancel)
+                                time.sleep(1.0)
+                                continue
+                            if not response.ok:
+                                raise RuntimeError(f'本地模型请求失败（HTTP {response.status_code}）：{response.text[:240]}')
+                            for raw in response.iter_lines(chunk_size=1):
+                                checked(cancel)
+                                if not raw:
+                                    continue
+                                event = json.loads(raw)
+                                if event.get('error'):
+                                    raise RuntimeError(event['error'])
+                                msg = event.get('message', {})
+                                think_chunk = msg.get('thinking', '')
+                                if think_chunk:
+                                    first = first or time.perf_counter()
+                                    thinking_parts.append(think_chunk)
+                                    if on_think:
+                                        on_think(think_chunk)
+                                    think_chunks += 1
+                                token = msg.get('content', '')
+                                if token:
+                                    first = first or time.perf_counter()
+                                    output.append(token)
+                                    on_token(token)
+                                    out_chunks += 1
+                                if msg.get('tool_calls'):
+                                    tool_calls.extend(msg['tool_calls'])
+                                if not event.get('done'):
+                                    if token and out_chunks % 20 == 0:
+                                        if _has_repetition_loop(''.join(output[-120:])):
+                                            loop_stopped = True
+                                            break
+                                    elif think_chunk and not output and not tool_calls:
+                                        if (time.perf_counter() - start) >= MAX_THINK_SECONDS or (
+                                            think_chunks % 20 == 0 and _has_repetition_loop(''.join(thinking_parts[-120:]))
+                                        ):
+                                            loop_stopped = True
+                                            break
+                                if event.get('done'):
+                                    stats = event
+                            break
+        except Cancelled:
+            raise
+        except Exception:
             checked(cancel)
-            with self.session.post(
-                self.base + '/api/chat',
-                json=body,
-                stream=True,
-                timeout=(3, 240),
-                allow_redirects=False,
-            ) as response:
-                if response.status_code >= 500 and attempt == 0:
-                    checked(cancel)
-                    time.sleep(1.0)
-                    continue
-                if not response.ok:
-                    raise RuntimeError(f'本地模型请求失败（HTTP {response.status_code}）：{response.text[:240]}')
-                for raw in response.iter_lines(chunk_size=1):
-                    checked(cancel)
-                    if not raw:
-                        continue
-                    event = json.loads(raw)
-                    if event.get('error'):
-                        raise RuntimeError(event['error'])
-                    msg = event.get('message', {})
-                    think_chunk = msg.get('thinking', '')
-                    if think_chunk:
-                        first = first or time.perf_counter()
-                        thinking_parts.append(think_chunk)
-                        if on_think:
-                            on_think(think_chunk)
-                        think_chunks += 1
-                    token = msg.get('content', '')
-                    if token:
-                        first = first or time.perf_counter()
-                        output.append(token)
-                        on_token(token)
-                        out_chunks += 1
-                    if msg.get('tool_calls'):
-                        tool_calls.extend(msg['tool_calls'])
-                    if not event.get('done'):
-                        if token and out_chunks % 20 == 0:
-                            if _has_repetition_loop(''.join(output[-120:])):
-                                loop_stopped = True
-                                break
-                        elif think_chunk and not output and think_chunks % 20 == 0:
-                            if _has_repetition_loop(''.join(thinking_parts[-120:])):
-                                loop_stopped = True
-                                break
-                    if event.get('done'):
-                        stats = event
-                break
+            raise
 
         checked(cancel)
         duration = stats.get('eval_duration', 0) / 1e9
@@ -278,62 +357,73 @@ class Ollama:
         think_chunks = 0
         out_chunks = 0
 
-        with self.session.post(
-            self.base + '/chat/completions',
-            json=body,
-            stream=True,
-            timeout=(3, 240),
-            allow_redirects=False,
-        ) as response:
-            if not response.ok:
-                raise RuntimeError(f'本地模型请求失败（HTTP {response.status_code}）：{response.text[:240]}')
-            for raw_bytes in response.iter_lines(chunk_size=1):
-                checked(cancel)
-                raw = raw_bytes.decode('utf-8', errors='replace') if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes or '')
-                if not raw or not raw.startswith('data:'):
-                    continue
-                payload = raw[5:].strip()
-                if payload == '[DONE]':
-                    break
-                try:
-                    chunk = json.loads(payload)
-                except ValueError:
-                    continue
-                choices = chunk.get('choices') or []
-                if not choices:
-                    continue
-                delta = choices[0].get('delta') or {}
-                finish_reason = choices[0].get('finish_reason') or finish_reason
-                reasoning = delta.get('reasoning_content') or delta.get('reasoning') or ''
-                if reasoning:
-                    first = first or time.perf_counter()
-                    thinking_parts.append(reasoning)
-                    if on_think:
-                        on_think(reasoning)
-                    think_chunks += 1
-                token = delta.get('content') or ''
-                if token:
-                    first = first or time.perf_counter()
-                    output.append(token)
-                    on_token(token)
-                    out_chunks += 1
-                for tc in delta.get('tool_calls') or []:
-                    idx = tc.get('index', 0)
-                    slot = tool_accum.setdefault(idx, {'id': tc.get('id', f'call_{idx}'), 'function': {'name': '', 'arguments': ''}})
-                    if tc.get('id'):
-                        slot['id'] = tc['id']
-                    fn = tc.get('function') or {}
-                    if fn.get('name'):
-                        slot['function']['name'] += fn['name']
-                    if fn.get('arguments'):
-                        slot['function']['arguments'] += fn['arguments']
-                if finish_reason is None:
-                    if token and out_chunks % 20 == 0 and _has_repetition_loop(''.join(output[-120:])):
-                        loop_stopped = True
-                        break
-                    if reasoning and not output and think_chunks % 20 == 0 and _has_repetition_loop(''.join(thinking_parts[-120:])):
-                        loop_stopped = True
-                        break
+        try:
+            with abort_on_cancel(cancel, self.session):
+                with self.session.post(
+                    self.base + '/chat/completions',
+                    json=body,
+                    stream=True,
+                    timeout=(3, 240),
+                    allow_redirects=False,
+                ) as response:
+                    with abort_on_cancel(cancel, response):
+                        if not response.ok:
+                            raise RuntimeError(f'本地模型请求失败（HTTP {response.status_code}）：{response.text[:240]}')
+                        for raw_bytes in response.iter_lines(chunk_size=1):
+                            checked(cancel)
+                            raw = raw_bytes.decode('utf-8', errors='replace') if isinstance(raw_bytes, (bytes, bytearray)) else str(raw_bytes or '')
+                            if not raw or not raw.startswith('data:'):
+                                continue
+                            payload = raw[5:].strip()
+                            if payload == '[DONE]':
+                                break
+                            try:
+                                chunk = json.loads(payload)
+                            except ValueError:
+                                continue
+                            choices = chunk.get('choices') or []
+                            if not choices:
+                                continue
+                            delta = choices[0].get('delta') or {}
+                            finish_reason = choices[0].get('finish_reason') or finish_reason
+                            reasoning = delta.get('reasoning_content') or delta.get('reasoning') or ''
+                            if reasoning:
+                                first = first or time.perf_counter()
+                                thinking_parts.append(reasoning)
+                                if on_think:
+                                    on_think(reasoning)
+                                think_chunks += 1
+                            token = delta.get('content') or ''
+                            if token:
+                                first = first or time.perf_counter()
+                                output.append(token)
+                                on_token(token)
+                                out_chunks += 1
+                            for tc in delta.get('tool_calls') or []:
+                                idx = tc.get('index', 0)
+                                slot = tool_accum.setdefault(idx, {'id': tc.get('id', f'call_{idx}'), 'function': {'name': '', 'arguments': ''}})
+                                if tc.get('id'):
+                                    slot['id'] = tc['id']
+                                fn = tc.get('function') or {}
+                                if fn.get('name'):
+                                    slot['function']['name'] += fn['name']
+                                if fn.get('arguments'):
+                                    slot['function']['arguments'] += fn['arguments']
+                            if finish_reason is None:
+                                if token and out_chunks % 20 == 0 and _has_repetition_loop(''.join(output[-120:])):
+                                    loop_stopped = True
+                                    break
+                                if reasoning and not output and not tool_accum:
+                                    if (time.perf_counter() - start) >= MAX_THINK_SECONDS or (
+                                        think_chunks % 20 == 0 and _has_repetition_loop(''.join(thinking_parts[-120:]))
+                                    ):
+                                        loop_stopped = True
+                                        break
+        except Cancelled:
+            raise
+        except Exception:
+            checked(cancel)
+            raise
 
         checked(cancel)
         parsed_calls = []
