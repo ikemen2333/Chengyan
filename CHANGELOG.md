@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.3 — 2026-12-02
+
+- **Fix Chat Window Crash on Cloud History (`src/linetutor/chat_ui.py`)**: Initialize trace pill list before inspecting `cloud_route` entries in `MessageCard._update_trace_banner()` so switching to the full Chat window after any cloud-routed turn never fails with `UnboundLocalError`.
+- **Tray-Only Window Behavior on Windows (`src/linetutor/app.py`, `src/linetutor/chat_ui.py`)**: Use `Qt.WindowType.Tool` on both the compact bar and `ChatWindow` on Windows (retaining minimize/maximize/close title buttons on `ChatWindow`) so Chengyan leaves zero taskbar icon and lives cleanly in the system tray (single-click tray icon toggles visibility). Also polish `controls` transparent QSS and construct `ChatWindow` before hiding the compact bar.
+
 ## 0.6.2 — 2026-12-01
 
 - **Built-In Zero-Dimming Region Screenshot (`src/linetutor/capture.py`, `src/linetutor/app.py`)**: Add `Ctrl+Alt+A` region capture overlay (transparent hit layer with zero screen dimming) and `Ctrl+Alt+R` silent repeat-last-region capture without relying on Windows Snipping Tool.

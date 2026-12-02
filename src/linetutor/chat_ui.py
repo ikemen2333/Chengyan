@@ -1,4 +1,5 @@
 """Flagship companion conversation workspace — airy typography, floating composer, clean editorial cards."""
+import sys
 from pathlib import Path
 import time
 from PySide6.QtCore import Qt, QTimer, Signal, QPoint, QEvent
@@ -378,6 +379,7 @@ class MessageCard(QFrame):
         local_hits = 0
         web_hits = 0
         calc_used = False
+        cloud_label = ''
         details = []
         for tr in self.traces:
             tool = tr.get('tool', '')
@@ -398,9 +400,11 @@ class MessageCard(QFrame):
                 calc_used = True
                 details.append(f'沙箱程序验算：{q}')
             elif tool == 'cloud_route':
-                pills.insert(0, q or '云端加速')
+                cloud_label = cloud_label or q or '云端加速'
                 details.append(f'由 {q or "云端模型"} 推演计算')
         pills = []
+        if cloud_label:
+            pills.append(cloud_label)
         if local_hits:
             pills.append(f'本地知识库 · {local_hits} 处')
         if web_hits:
@@ -497,7 +501,17 @@ class MessageCard(QFrame):
 
 class ChatWindow(QMainWindow):
     def __init__(self, controller):
-        super().__init__(None)
+        if sys.platform == 'win32':
+            flags = (
+                Qt.WindowType.Tool
+                | Qt.WindowType.WindowTitleHint
+                | Qt.WindowType.WindowSystemMenuHint
+                | Qt.WindowType.WindowMinMaxButtonsHint
+                | Qt.WindowType.WindowCloseButtonHint
+            )
+            super().__init__(None, flags)
+        else:
+            super().__init__(None)
         self.controller = controller
         self.cards = []
         self.wrappers = []

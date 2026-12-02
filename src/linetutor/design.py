@@ -4,7 +4,7 @@ from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap, 
 from PySide6.QtWidgets import QGraphicsDropShadowEffect
 
 APP_NAME = '澄言'
-VERSION = '0.6.2'
+VERSION = '0.6.3'
 
 THEMES = {
     'cloud': {

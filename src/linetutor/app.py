@@ -74,7 +74,12 @@ class MainWindow(QWidget):
     busyChanged = Signal(bool)
 
     def __init__(self, native=True):
-        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
+        base_flags = (
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint
+            | (Qt.WindowType.Tool if sys.platform == 'win32' else Qt.WindowType.Window)
+        )
+        super().__init__(None, base_flags)
         self.setWindowTitle(APP_NAME + ' · 迷你浮条')
         self.setWindowIcon(app_icon())
         self.setObjectName('bar')
@@ -179,6 +184,7 @@ class MainWindow(QWidget):
         self.bar_row.addWidget(self.counter, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self.controls = QWidget()
+        self.controls.setStyleSheet('background:transparent;border:0;')
         buttons = QHBoxLayout(self.controls)
         buttons.setContentsMargins(2, 0, 0, 0)
         buttons.setSpacing(2)
@@ -263,7 +269,9 @@ class MainWindow(QWidget):
         menu.addAction('退出并释放内存', self.quit_app)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(
-            lambda reason: self.toggle_visible() if reason == QSystemTrayIcon.ActivationReason.DoubleClick else None
+            lambda reason: self.toggle_visible()
+            if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick)
+            else None
         )
         if native:
             self.tray.show()
@@ -489,6 +497,7 @@ class MainWindow(QWidget):
         if not self.settings.get('adaptive_bg', True):
             self.ambient = None
             self._last_sampled_rgb = None
+        self._last_bar_qss = ''
         self._apply_bar_visuals()
 
         min_h = self._min_bar_height()
@@ -648,15 +657,15 @@ class MainWindow(QWidget):
             self.show_chat()
 
     def show_chat(self, normal=False):
+        if self.chat is None:
+            self.chat = ChatWindow(self)
+            if self._pending_update:
+                self.chat.show_update_banner(self._pending_update)
         self._ambient_poll.stop()
         self.hide()
         self.settings['view_mode'] = 'chat'
         if normal:
             self.settings['interaction'] = 'chat'
-        if self.chat is None:
-            self.chat = ChatWindow(self)
-            if self._pending_update:
-                self.chat.show_update_banner(self._pending_update)
         if normal:
             self.chat.set_normal()
         self.persist()

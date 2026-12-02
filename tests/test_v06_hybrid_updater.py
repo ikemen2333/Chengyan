@@ -11,7 +11,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'src'))
 
 import numpy as np
-from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QRect
+from PySide6.QtCore import QCoreApplication, QEvent, QPointF, QRect, Qt
 from PySide6.QtGui import QColor, QEnterEvent, QPixmap
 from PySide6.QtWidgets import QApplication, QLabel
 
@@ -555,6 +555,38 @@ class V062UXAndCancelTests(unittest.TestCase):
         app.processEvents()
         shot = overlay.grab().toImage()
         self.assertLessEqual(shot.pixelColor(60, 40).alpha(), 2)
+
+    def test_chat_window_opens_with_cloud_route_traces_and_hides_taskbar_on_win32(self):
+        main = MainWindow(native=False)
+        self.windows.append(main)
+        main.records = [
+            {
+                'question': '17 * 23 = ?',
+                'image': None,
+                'result': {
+                    'kind': 'explain',
+                    'answer': '391',
+                    'display': '391',
+                    'references': [],
+                    'traces': [{'tool': 'cloud_route', 'query': '云端 Gemini', 'hits': 1}],
+                    'stats': {},
+                    'warnings': [],
+                    'backend': 'cloud',
+                    'backend_label': '云端 Gemini',
+                },
+            }
+        ]
+        main.show_chat(normal=True)
+        app.processEvents()
+        self.assertIsNotNone(main.chat)
+        self.assertTrue(main.chat.isVisible())
+        self.assertEqual(len(main.chat.cards), 1)
+        pill_texts = [lbl.text() for lbl in main.chat.cards[0][1].findChildren(QLabel) if lbl.objectName() == 'tracePill']
+        self.assertIn('云端 Gemini', pill_texts)
+        if sys.platform == 'win32':
+            self.assertTrue(bool(main.windowFlags() & Qt.WindowType.Tool))
+            self.assertTrue(bool(main.chat.windowFlags() & Qt.WindowType.Tool))
+            self.assertFalse(bool(main.chat.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
 
 
 if __name__ == '__main__':

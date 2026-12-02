@@ -1,12 +1,12 @@
 VSVersionInfo(
-  ffi=FixedFileInfo(filevers=(0,6,2,0),prodvers=(0,6,2,0),mask=0x3f,flags=0x0,OS=0x40004,fileType=0x1,subtype=0x0,date=(0,0)),
+  ffi=FixedFileInfo(filevers=(0,6,3,0),prodvers=(0,6,3,0),mask=0x3f,flags=0x0,OS=0x40004,fileType=0x1,subtype=0x0,date=(0,0)),
   kids=[StringFileInfo([StringTable('040904B0',[
     StringStruct('CompanyName','Chengyan contributors'),
     StringStruct('FileDescription','澄言'),
-    StringStruct('FileVersion','0.6.2'),
+    StringStruct('FileVersion','0.6.3'),
     StringStruct('InternalName','Chengyan'),
     StringStruct('OriginalFilename','Chengyan.exe'),
     StringStruct('ProductName','澄言'),
-    StringStruct('ProductVersion','0.6.2')
+    StringStruct('ProductVersion','0.6.3')
   ])]),VarFileInfo([VarStruct('Translation',[1033,1200])])]
 )
