@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.4 — 2026-12-02
+
+- **Compact Mode Fast-Path & OCR Vision Bypass (`src/linetutor/core.py`)**: On non-calculation queries in single-line mode (`compact=True`), skip slow multi-hundred-token CoT (`think=False`), cap output at 256 tokens, run a 1-round grounded KB pass (`max_rounds=1`, top-3 hits), and pass clean text-only screenshot OCR directly without re-encoding image patches locally when no diagram/figure is present — dramatically cutting response latency while keeping full deep thinking & `run_python` for calculation turns and full Chat mode.
+- **Direct 1-Line Answer Display (`src/linetutor/core.py`, `src/linetutor/widgets.py`)**: Rewrite compact prompt instructions to put the option/answer directly on Line 1 without `Correct Answer:` / `Answer:` headers, and strip any redundant leading `Correct Answer:` / `Answer:` header lines in `SingleLineView.reflow()` so Line 1 never gets wasted on a bare label.
+- **Tighter Cipher Escalation (`src/linetutor/router.py`)**: Require actual cipher-execution phrases instead of bare `encrypt`/`decrypt` words so conceptual MCQs with distractor options stay on fast local models while real cipher calculations still escalate to cloud + `run_python`.
+
 ## 0.6.3 — 2026-12-02
 
 - **Fix Chat Window Crash on Cloud History (`src/linetutor/chat_ui.py`)**: Initialize trace pill list before inspecting `cloud_route` entries in `MessageCard._update_trace_banner()` so switching to the full Chat window after any cloud-routed turn never fails with `UnboundLocalError`.

@@ -597,16 +597,33 @@ class SingleLineView(QWidget):
         self.update()
         self.notify_position()
 
+    _BARE_HEADER_RE = re.compile(
+        r'^(?:(?:the\s+)?(?:correct|final|key)\s+answer|answer|result|正确答案|参考答案|最终答案|答案|结论)\s*[:：]?\s*$',
+        re.I,
+    )
+    _INLINE_PREFIX_RE = re.compile(
+        r'^(?:(?:the\s+)?(?:correct|final|key)\s+answer\s*(?:is\s+|[:：]\s*)|(?:answer|result|正确答案|参考答案|最终答案|答案|结论)\s*[:：]\s*)',
+        re.I,
+    )
+
     def reflow(self):
         clean = self._text.replace('**', '').replace('`', '')
         clean = re.sub(r'^#{1,6}\s*', '', clean, flags=re.MULTILINE)
         clean = clean.replace('$$', '$')
         width = max(20, self.width() - 4)
-        result = []
-        for paragraph in clean.splitlines():
-            paragraph = paragraph.strip()
-            if not paragraph:
+        paragraphs = []
+        for idx_p, raw_para in enumerate(clean.splitlines()):
+            para = raw_para.strip()
+            if not para:
                 continue
+            if not paragraphs and self._BARE_HEADER_RE.match(para):
+                continue
+            if not paragraphs:
+                stripped = self._INLINE_PREFIX_RE.sub('', para).strip()
+                para = stripped or para
+            paragraphs.append(para)
+        result = []
+        for paragraph in paragraphs:
             layout = QTextLayout(paragraph, self.font())
             option = QTextOption()
             option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)

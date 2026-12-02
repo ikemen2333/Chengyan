@@ -20,6 +20,7 @@ from linetutor.app import MainWindow
 from linetutor.cloud import CloudClient, validate_cloud_url
 from linetutor.router import decide_route, is_calculation_or_hard_query, parse_route_prefix
 from linetutor.settings_ui import SettingsDialog
+from linetutor.widgets import SingleLineView
 
 app = QApplication.instance() or QApplication([])
 
@@ -587,6 +588,77 @@ class V062UXAndCancelTests(unittest.TestCase):
             self.assertTrue(bool(main.windowFlags() & Qt.WindowType.Tool))
             self.assertTrue(bool(main.chat.windowFlags() & Qt.WindowType.Tool))
             self.assertFalse(bool(main.chat.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+    def test_v064_cipher_router_singleline_strip_and_compact_fast_path(self):
+        # 1. Conceptual MCQ distractors containing "encrypt"/"decrypt" stay local
+        mcq_dh = (
+            'What is the main purpose of the Diffie-Hellman (DH) algorithm?\n'
+            'To replace public key encryption with symmetric encryption\n'
+            'To allow two parties to independently generate a shared secret\n'
+            'To encrypt data using a shared key'
+        )
+        self.assertFalse(is_calculation_or_hard_query('', mcq_dh)[0])
+        self.assertTrue(is_calculation_or_hard_query('Encrypt the plaintext "SEND HELP" using a transposition cipher')[0])
+
+        # 2. SingleLineView strips redundant Correct Answer header lines so Line 0 shows actual answer
+        view = SingleLineView(visible_lines=1)
+        self.windows.append(view)
+        view.resize(400, 30)
+        view.setPlainText('**Correct Answer:**\n**To allow two parties to share a secret**')
+        self.assertTrue(view.lines[0].startswith('To allow two parties'))
+        view.setPlainText('Answer: B. Strong passwords')
+        self.assertEqual(view.lines[0], 'B. Strong passwords')
+        view.setPlainText('**Key Answer: It self-replicates and spreads autonomously**')
+        self.assertTrue(view.lines[0].startswith('It self-replicates'))
+        view.setPlainText('The correct answer is **Risk transfer**.')
+        self.assertEqual(view.lines[0], 'Risk transfer.')
+
+        # 3. Compact fast-path: non-calc KB-hit uses think=False, tools=None, num_predict=256, and OCR vision bypass
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            with patch.object(lib, 'DATA', tpath), patch.object(paths, 'DATA', tpath):
+                library = lib.Library(tpath / 'library.sqlite3')
+                note = tpath / 'hmac.txt'
+                note.write_text('HMAC provides data integrity and origin authentication using a secret key.', encoding='utf-8')
+                seen_calls = []
+
+                class FastStubOllama:
+                    settings = settings_mod.DEFAULTS
+                    def models(self): return [settings_mod.DEFAULTS['model']]
+                    def embed(self, texts): return np.asarray([[1.0, 0.0] for _ in texts], dtype=np.float32)
+                    def stream(self, messages, on_token, tools=None, think=True, num_predict=-1, **kw):
+                        seen_calls.append({
+                            'tools': tools,
+                            'think': think,
+                            'num_predict': num_predict,
+                            'has_images': bool(messages[-1].get('images')),
+                        })
+                        on_token('To provide data integrity and origin authentication using a secret key')
+                        return 'To provide data integrity and origin authentication using a secret key', {'tool_calls': []}
+
+                ol = FastStubOllama()
+                library.import_file(note, 'NetSec', ol)
+                tutor = core.Tutor({**settings_mod.DEFAULTS, 'course': 'NetSec', 'web_search': False}, library)
+                tutor.ollama = ol
+
+                # Clean text-only MCQ screenshot (>=80 chars OCR) -> omits images, think=False, tools=None, num_predict=256
+                clean_ocr = (
+                    'What is the main purpose of HMAC in network security?\n'
+                    'A. Compress traffic\nB. Provide data integrity and origin authentication using a secret key'
+                )
+                with patch('linetutor.core.ocr_image', return_value=clean_ocr):
+                    res_text = tutor.answer('', b'fake-png', lambda _: None, lambda _: None, mode='chat', compact=True)
+                self.assertEqual(seen_calls[0]['think'], False)
+                self.assertIsNone(seen_calls[0]['tools'])
+                self.assertEqual(seen_calls[0]['num_predict'], 256)
+                self.assertFalse(seen_calls[0]['has_images'])
+                self.assertIn('origin authentication', res_text['answer'])
+
+                # Diagram screenshot -> keeps image payload intact
+                diagram_ocr = 'Based on the network diagram shown below, which router drops packet X from host A?'
+                with patch('linetutor.core.ocr_image', return_value=diagram_ocr):
+                    tutor.answer('', b'fake-png', lambda _: None, lambda _: None, mode='chat', compact=True)
+                self.assertTrue(seen_calls[1]['has_images'])
 
 
 if __name__ == '__main__':

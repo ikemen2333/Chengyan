@@ -16,8 +16,10 @@ _CALC_PATTERNS = (
         r'加密|解密|密文|明文|换位密码|凯撒|仿射|RSA|AES|模逆|逆元|欧几里得|'
         r'时间复杂度|空间复杂度|递归|动态规划|代码报错|为什么报错)|'
         r'\b(?:calculate|calculation|calculations|compute|solve|derive|prove|simplify|convert|expand|'
-        r'determinant|eigenvalue|encrypt|decrypt|plaintext|ciphertext|modular|inverse|syndrome|parity|'
-        r'subnet|cidr|ipv6|hexadecimal|hex|binary|complexity|debug|trace)\b',
+        r'determinant|eigenvalue|plaintext|ciphertext|modular|inverse|syndrome|parity|'
+        r'subnet|cidr|ipv6|hexadecimal|hex|binary|complexity|debug|trace)\b|'
+        r'\b(?:encrypt|decrypt)\s+(?:the\s+)?(?:plaintext|ciphertext|message\s+["\']|["\'])|'
+        r'\b(?:caesar|transposition|vigenere|affine|playfair|rail\s+fence)\s+cipher\b',
         re.I,
     ),
 )

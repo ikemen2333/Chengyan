@@ -69,7 +69,16 @@ def _language_rule(settings):
     return ''
 
 COMPACT_CHAT_ADDON = '''
-当前处于「迷你随问随答浮条」模式：请尽量给出精炼、直击重点的回答（优先 1~3 句核心结论或直接答案，减少冗余铺垫），方便用户在一两行内快速阅读和一键复制。'''
+【迷你单行浮条模式 — 必须严格遵守输出格式】：
+1. 第一行第一字就必须直接给出最终答案本身，禁止输出任何前缀标签、标题或开场白（绝对禁止输出 "Correct Answer:"、"Answer:"、"Final Answer:"、"答案："、"正确答案："、"###"、"Brief Explanation:"、"Key Takeaway:"）。
+2. 选择题（Single / Multiple Choice）：直接在第一行写出选项字母（或位置如 2nd）与该选项正文（例如：`B. Strong passwords + account lockout policy` 或 `2nd: To allow two parties to independently generate a shared secret without exchanging it directly`），除非用户明确追问原因，否则不要附带解释段落。
+3. 判断题或连线匹配题：把所有答案压缩在同一行输出（例如：`1-FALSE, 2-FALSE, 3-TRUE, 4-TRUE, 5-TRUE` 或 `1-B, 2-D, 3-A, 4-E, 5-C`）。
+4. 计算题或填空题：第一行直接给出精确最终结果；简短概念问答最多用一句话直击核心结论。'''
+
+_VISUAL_CUE_RE = re.compile(
+    r'\b(?:figure|diagram|graph|chart|topology|circuit|plot|screenshot|shown\s+below|shown\s+above|in\s+the\s+diagram)\b|下图|上图|如图|图示|拓扑',
+    re.I,
+)
 
 AGENTIC_KB_ADDON = '''
 检索优先级（必须严格遵守）：
@@ -814,6 +823,20 @@ class Tutor:
         saved_refs = list(references)
         saved_preloaded = list(preloaded_hits)
         saved_ref_map = dict(ref_map)
+        is_calc_route = (route.get('reason') == 'calc_or_reasoning')
+        compact_fast = bool(compact and not is_calc_route)
+        compact_kb_direct = bool(compact_fast and active_backend == 'local' and use_agentic and not strict and preloaded_hits)
+        if compact_kb_direct:
+            if len(preloaded_hits) > 3:
+                preloaded_hits = preloaded_hits[:3]
+                references = references[:3]
+                ref_map = {r['id']: r for r in references}
+            direct_context = (
+                '\n\n<preloaded_local_knowledge>\n'
+                + '\n\n'.join(f"[{r['id']}] {r['title']}\n{r['text']}" for r in preloaded_hits)
+                + '\n</preloaded_local_knowledge>'
+            )
+
         cloud_use_kb = (active_backend == 'local') or bool(route.get('include_kb', True))
         if not cloud_use_kb:
             direct_context = ''
@@ -821,8 +844,8 @@ class Tutor:
             preloaded_hits = []
             ref_map = {}
 
-        # Build system prompt (always deep thinking on local & cloud reasoning models)
-        use_think = True
+        # Deep thinking on normal chat & compact calc queries; instant direct synthesis on compact non-calc queries
+        use_think = not compact_fast
         sys_parts = [CHAT_SYSTEM]
         if mode == 'essay':
             sys_parts.append('请直接给出条理清晰、论证充分的论述正文。')
@@ -834,31 +857,46 @@ class Tutor:
         if lang_rule:
             sys_parts.append(lang_rule)
         if use_agentic and cloud_use_kb:
-            sys_parts.append(AGENTIC_KB_ADDON)
-            catalog = self.library.catalog(course, limit=20)
-            if catalog:
-                cards = []
-                for d in catalog:
-                    meta = []
-                    if d.get('keywords'):
-                        meta.append(f"关键词：{d['keywords']}")
-                    if d.get('summary'):
-                        meta.append(f"摘要：{d['summary']}")
-                    cards.append(f"- 《{d['name']}》[{d['course']}] " + ('；'.join(meta) if meta else ''))
-                sys_parts.append(f'当前可用本地知识库文档索引（共 {len(docs)} 份，已提前提取主题）：\n' + '\n'.join(cards))
+            if not compact_kb_direct:
+                sys_parts.append(AGENTIC_KB_ADDON)
+                catalog = self.library.catalog(course, limit=20)
+                if catalog:
+                    cards = []
+                    for d in catalog:
+                        meta = []
+                        if d.get('keywords'):
+                            meta.append(f"关键词：{d['keywords']}")
+                        if d.get('summary'):
+                            meta.append(f"摘要：{d['summary']}")
+                        cards.append(f"- 《{d['name']}》[{d['course']}] " + ('；'.join(meta) if meta else ''))
+                    sys_parts.append(f'当前可用本地知识库文档索引（共 {len(docs)} 份，已提前提取主题）：\n' + '\n'.join(cards))
         elif allow_web:
             sys_parts.append(WEB_ONLY_ADDON)
         if strict:
             sys_parts.append(STRICT_KB_ADDON)
 
+        ocr_clean = (recognized or '').strip()
+        ocr_bypass_image = bool(
+            compact_fast
+            and active_backend == 'local'
+            and image
+            and len(ocr_clean) >= 80
+            and not _VISUAL_CUE_RE.search(f"{question or ''}\n{ocr_clean}")
+        )
         lang = self.settings.get('answer_language', 'auto')
         default_img_prompt = (
-            'Look at this image (such as a multiple-choice or calculation question) and give the exact answer directly.'
-            if lang == 'en'
-            else '请查看这张图片内容，直接给出清晰准确的答案和关键结论。'
+            'Answer the question from the provided text or image directly in 1 line.'
+            if (compact and lang == 'en')
+            else (
+                'Look at this image (such as a multiple-choice or calculation question) and give the exact answer directly.'
+                if lang == 'en'
+                else '请查看这张图片内容，直接给出清晰准确的答案和关键结论。'
+            )
         )
         user_text = question.strip() or default_img_prompt
-        if recognized and use_agentic:
+        if ocr_bypass_image:
+            user_text += f'\n\n[Question text from screenshot]:\n{ocr_clean[:1600]}'
+        elif recognized and use_agentic:
             user_text += f'\n\n（图片中识别出的文字供检索参考：{recognized[:600]}）'
         if direct_context:
             user_text += direct_context
@@ -868,7 +906,7 @@ class Tutor:
             user_text += '\n\n（请严格使用简体中文作答，保留必要的英文专业术语。）'
 
         user_msg = {'role': 'user', 'content': user_text}
-        if image:
+        if image and not ocr_bypass_image:
             user_msg['images'] = [base64.b64encode(image).decode('ascii')]
 
         messages = [{'role': 'system', 'content': '\n'.join(sys_parts)}]
@@ -887,16 +925,20 @@ class Tutor:
             tools_list.extend(KB_TOOLS)
         if allow_web:
             tools_list.append(WEB_TOOL)
-        tools_param = tools_list if (not strict or use_agentic) else None
-        max_rounds = 8 if tools_param else 1
+        if compact_kb_direct:
+            tools_param = None
+            max_rounds = 1
+        else:
+            tools_param = tools_list if (not strict or use_agentic) else None
+            max_rounds = 8 if tools_param else 1
         tool_state = {'local_searched': False, 'web_count': 0}
         py_session = PythonSession({'USER_INPUT': question or '', 'OCR_TEXT': recognized or ''})
         final_answer = ''
         stats = {}
         streamed_any = False
 
-        # Never throttle local model thinking or output budget
-        predict_budget = -1
+        # Keep compact non-calc output crisp (~256 tokens max); full budget on normal chat & calc turns
+        predict_budget = 256 if compact_fast else -1
 
         loop_recovered = False
         for round_idx in range(max_rounds):
